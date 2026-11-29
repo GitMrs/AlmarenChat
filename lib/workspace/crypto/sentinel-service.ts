@@ -1,4 +1,3 @@
-import { formatEventReleaseContext, getPublishedRelease } from './event-release.ts';
 import { collectNextEventRelease } from './event-release-collector.ts';
 import { evaluateExecution } from './timeframe-analysis.mjs';
 import prisma from '@/app/api/_lib/db';
@@ -93,24 +92,6 @@ function macroEventGroupKey(event: { id: string; title: string; timestamp: strin
     return `fomc:${event.timestamp}`;
   }
   return `event:${event.id}`;
-}
-
-function hasCompleteMarketObservation(event: { marketObservation?: { stages?: Record<string, { status?: string }> } }): boolean {
-  return ['5m', '1h', '24h'].every((window) => event.marketObservation?.stages?.[window]?.status === 'complete');
-}
-
-function hasCompleteEventGroupMarket(event: {
-  marketObservation?: { stages?: Record<string, { status?: string }> };
-  eventGroupMembers?: Array<{ marketObservation?: { stages?: Record<string, { status?: string }> } }>;
-}): boolean {
-  return [event, ...(event.eventGroupMembers || [])].every(hasCompleteMarketObservation);
-}
-
-function marketReadySummary(event: { marketObservation?: { stages?: Record<string, { status?: string; returnPct?: number } | undefined> } }): string {
-  return ['5m', '1h', '24h'].map((window) => {
-    const value = event.marketObservation?.stages?.[window]?.returnPct;
-    return `${window} ${typeof value === 'number' && Number.isFinite(value) ? `${value >= 0 ? '+' : ''}${value.toFixed(2)}%` : '未知'}`;
-  }).join(' · ');
 }
 
 function sentinelReminderIdempotencyKey(spaceId: string, alerts: CheckAlert[]) {
@@ -280,6 +261,7 @@ export interface CheckAlert {
   notifyQQ: boolean;
   /** 用于跨进程/重启后的通知幂等，不展示给用户。 */
   dedupeKey?: string;
+  eventAt?: number;
 }
 
 /**
@@ -450,10 +432,11 @@ export async function checkSentinelForSpace(
     }
   }
 
-  // 3. 检查临近的重大事件（事前提醒与事后早期观察分开，不自动生成完整复盘）。
+  // 3. 检查临近的重大事件（仅在预定公布前提醒）。
   try {
     const nowObj = new Date();
     const globalEvents = filterEventsForSpace(await readCryptoEventsFromDisk(), [], allSymbols);
+    const seenEventGroups = new Set<string>();
     for (const event of globalEvents) {
       if (event.volatilityTier < 2) continue;
       const { phase, deltaMinutes, countdownText } = evaluateEventPhase(event, nowObj);
@@ -462,8 +445,8 @@ export async function checkSentinelForSpace(
       if (phase === 'IMPENDING' && deltaMinutes <= 35 && deltaMinutes >= 10) {
         const eventGroupKey = macroEventGroupKey(event);
         const alertKey = `${spaceId}:event-group:${eventGroupKey}:T30M`;
-        if (!isAlertInCooldown(alertKey, 60 * 60 * 1000)) {
-          recordAlertCooldown(alertKey);
+        if (!seenEventGroups.has(eventGroupKey) && !isAlertInCooldown(alertKey, 60 * 60 * 1000)) {
+          seenEventGroups.add(eventGroupKey);
           alerts.push({
             type: 'MACRO_EVENT',
             symbol: event.impactCoins[0] || 'BTC',
@@ -472,59 +455,7 @@ export async function checkSentinelForSpace(
             level: 'CRITICAL',
             notifyQQ: true,
             dedupeKey: `${eventGroupKey}:T30M`,
-          });
-        }
-      }
-      // ② 预定公布后 15~45 分钟的早期观察，不能替代事件窗口统计或实际公布值。
-      else if (phase === 'DIGESTING' && deltaMinutes <= -15 && deltaMinutes >= -45) {
-        const eventGroupKey = macroEventGroupKey(event);
-        const alertKey = `${spaceId}:event-group:${eventGroupKey}:DIGEST`;
-        if (!isAlertInCooldown(alertKey, 2 * 60 * 60 * 1000)) {
-          recordAlertCooldown(alertKey);
-          const btcSnap = marketMap['BTC'];
-          const quoteTime = Date.parse(btcSnap?.realtimeFetchedAt ?? '');
-          const quoteAge = nowObj.getTime() - quoteTime;
-          const hasQuote = btcSnap?.dataQuality?.ticker === true &&
-            Number.isFinite(btcSnap.price) && btcSnap.price > 0 && quoteAge >= 0 && quoteAge <= 60_000;
-          const candle = btcSnap?.candles15m?.[0];
-          const hasCandle = hasQuote && btcSnap?.dataQuality?.candles15m === true &&
-            Number.isFinite(candle?.open) && candle.open > 0 &&
-            Number.isFinite(candle?.startTimeMs) &&
-            candle.startTimeMs <= quoteTime && quoteTime < candle.startTimeMs + 15 * 60_000;
-          const candleDelta = hasCandle ? (btcSnap.price - candle.open) / candle.open * 100 : null;
-          const priceInfo = hasQuote
-            ? `BTC现价 $${btcSnap.price.toLocaleString()}（行情采集 ${new Date(quoteTime).toISOString()}）。` +
-              (candleDelta !== null
-                ? `当前15分钟K线开盘以来涨跌 ${candleDelta >= 0 ? '+' : ''}${candleDelta.toFixed(2)}%；不等同于事件发布后的涨跌。`
-                : '当前15分钟K线涨跌未知。')
-            : 'BTC行情暂不可用，不能判断事件后的涨跌或形态。';
-
-          alerts.push({
-            type: 'MACRO_EVENT',
-            symbol: event.impactCoins[0] || 'BTC',
-            title: `🌊【事件早期观察】${event.title} 预定公布后 ${Math.round(-deltaMinutes)} 分钟`,
-            content: `【鹰眼·早期观察】：${event.title} 已到预定公布时间 ${Math.round(-deltaMinutes)} 分钟，${getPublishedRelease(event, nowObj) ? '已采集公布结果，见下方来源。' : '实际公布值与预期差尚未核验。'}\n• ${formatEventReleaseContext(event, nowObj)}\n• ${priceInfo}\n• 本条不构成完整复盘，1小时与24小时走势尚未完成核验，请继续观察。`,
-            level: 'INFO',
-            notifyQQ: state.activePositions.length > 0,
-            dedupeKey: `${eventGroupKey}:DIGEST`,
-          });
-        }
-      }
-
-      // ③ 整场事件的所有阶段都完成 24h 行情后，只提醒一次进入最终复盘。
-      if (hasCompleteEventGroupMarket(event) && !event.impact?.verification) {
-        const eventGroupKey = macroEventGroupKey(event);
-        const alertKey = `${spaceId}:event-group:${eventGroupKey}:REVIEW_READY`;
-        if (!isAlertInCooldown(alertKey, 2 * 60 * 60 * 1000)) {
-          recordAlertCooldown(alertKey);
-          alerts.push({
-            type: 'MACRO_EVENT',
-            symbol: event.impactCoins[0] || 'BTC',
-            title: `✅【事件复盘就绪】${event.title} 24小时行情已完成`,
-            content: `【鹰眼·事件闭环】：${event.title} 的 5m、1h、24h 客观行情已经采集完成（${marketReadySummary(event)}）。\n• ${getPublishedRelease(event, nowObj) ? formatEventReleaseContext(event, nowObj) : '当前只完成价格观察，实际公布值、预期差和事件因果仍待来源核验。'}\n• 请前往空间补充复盘，完成后将沉淀为历史战术剧本。`,
-            level: 'INFO',
-            notifyQQ: true,
-            dedupeKey: `${eventGroupKey}:REVIEW_READY`,
+            eventAt: Date.parse(event.timestamp),
           });
         }
       }
@@ -562,13 +493,18 @@ export async function checkSentinelForSpace(
   } catch {}
 
   // 3. 若有告警产生，写入空间聊天并推送 QQ
-  if (alerts.length > 0) {
-    const alertDigest = alerts.map((a) => `**${a.title}**\n${a.content}`).join('\n\n---\n\n');
-    const alertSourceKey = sentinelReminderIdempotencyKey(spaceId, alerts);
+  const tradeAlerts = alerts.filter(alert => alert.type !== 'MACRO_EVENT');
+  const batches = alerts.filter(alert => alert.type === 'MACRO_EVENT').map(alert => [alert]);
+  if (tradeAlerts.length) batches.push(tradeAlerts);
+  for (const batch of batches) {
+    const macro = batch[0].type === 'MACRO_EVENT' ? batch[0] : undefined;
+    let delivered = true;
+    const alertDigest = batch.map((a) => `**${a.title}**\n${a.content}`).join('\n\n---\n\n');
+    const alertSourceKey = sentinelReminderIdempotencyKey(spaceId, batch);
 
-    // 写入空间群聊记录 (使用 Prisma)
+    let sourceMessageId: string | undefined;
     try {
-      await prisma.spaceMessage.upsert({
+      const message = await prisma.spaceMessage.upsert({
         where: { sourceKey: alertSourceKey },
         update: {},
         create: {
@@ -580,18 +516,23 @@ export async function checkSentinelForSpace(
           sourceKey: alertSourceKey,
         },
       });
+      sourceMessageId = message.id;
     } catch (e: any) {
+      delivered = false;
       console.warn('[CryptoSentinel] write SpaceMessage via Prisma failed:', e?.message);
     }
 
     // 平台通知通道统一投递行情告警。
     if (state.userId) {
       try {
-        const qqAlerts = alerts.filter((a) => a.notifyQQ !== false);
-        if (qqAlerts.length === 1) {
-          const a = qqAlerts[0];
-          const content = `🦅【加密合约作战室·紧急盘面告警】\n${a.title}\n${a.content}`;
-          const idempotencyKey = sentinelReminderIdempotencyKey(spaceId, qqAlerts);
+        const qqAlerts = batch.filter(a => a.notifyQQ !== false);
+        if (qqAlerts.length) {
+          const content = qqAlerts.length === 1
+            ? `🦅【加密合约作战室·紧急盘面告警】\n${qqAlerts[0].title}\n${qqAlerts[0].content}`
+            : `🦅【加密合约作战室·盘面异动汇总 (${qqAlerts.length}笔)】\n\n${qqAlerts.map((a, i) => `${i + 1}. ${a.title}\n${a.content}`).join('\n\n')}\n\n请前往空间查看详细建议与盘面。`;
+          const idempotencyKey = macro
+            ? `crypto-sentinel:macro:${macro.eventAt}:${macro.dedupeKey}`
+            : sentinelReminderIdempotencyKey(spaceId, qqAlerts);
           await prisma.assistantReminder.upsert({
             where: { userId_idempotencyKey: { userId: state.userId, idempotencyKey } },
             update: {},
@@ -603,30 +544,16 @@ export async function checkSentinelForSpace(
               dueTime: new Date(),
               status: 'PENDING',
               idempotencyKey,
-            },
-          });
-        } else if (qqAlerts.length > 1) {
-          const digestItems = qqAlerts.map((a, i) => `${i + 1}. ${a.title}\n${a.content}`).join('\n\n');
-          const content = `🦅【加密合约作战室·盘面异动汇总 (${qqAlerts.length}笔)】\n\n${digestItems}\n\n请前往空间查看详细建议与盘面。`;
-          const idempotencyKey = sentinelReminderIdempotencyKey(spaceId, qqAlerts);
-          await prisma.assistantReminder.upsert({
-            where: { userId_idempotencyKey: { userId: state.userId, idempotencyKey } },
-            update: {},
-            create: {
-              id: `rem-sentinel-${Date.now()}-${randomUUID().slice(0, 6)}`,
-              userId: state.userId,
-              notificationChannel: 'PLATFORM_QQ',
-              content,
-              dueTime: new Date(),
-              status: 'PENDING',
-              idempotencyKey,
+              ...(macro ? { sourceMessageId } : {}),
             },
           });
         }
       } catch (e: any) {
+        delivered = false;
         console.warn('[CryptoSentinel] push QQ reminder via Prisma failed:', e?.message);
       }
     }
+    if (macro && delivered) recordAlertCooldown(`${spaceId}:event-group:${macro.dedupeKey}`);
   }
 
   return {
@@ -685,13 +612,13 @@ export function startCryptoSentinelScheduler() {
       const activeSpaces: Array<{ id: string; userId: string; plans: AmbushPlanItem[]; positions: ActivePositionItem[] }> = [];
       const globalActiveSymbols = new Set<string>(['BTC']);
 
-      // 检查是否有 3 星重大事件正处于前后约 2 小时的活跃时间窗口（T-35m 至 T+45m）
+      // 检查重大事件是否进入公布前的提醒窗口
       const nowTime = new Date();
       const globalEvents = await readCryptoEventsFromDisk();
       const hasActiveEventWindow = globalEvents.some((e) => {
         if (e.volatilityTier < 2) return false;
         const delta = (new Date(e.timestamp).getTime() - nowTime.getTime()) / (60 * 1000);
-        return delta >= -45 && delta <= 35;
+        return delta >= 10 && delta <= 35;
       });
 
       for (const sp of cryptoSpaces) {
