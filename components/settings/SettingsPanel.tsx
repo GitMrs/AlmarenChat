@@ -627,7 +627,7 @@ export default function SettingsPanel() {
                 </label>
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2 items-start">
+              <div className="grid items-start gap-4 sm:grid-cols-2">
                 <ModelPicker
                   id="model-name"
                   value={modelName}
@@ -636,6 +636,7 @@ export default function SettingsPanel() {
                   apiKey={apiKey}
                   label="模型名称"
                   placeholder="例如 deepseek-chat、deepseek-reasoner、gpt-4o"
+                  actionsAfterInput
                   disabled={!customModelEnabled}
                   quickPresets={TEXT_MODEL_PRESETS}
                 />
@@ -668,7 +669,7 @@ export default function SettingsPanel() {
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-black/[0.06] bg-[#fbfaf7] p-4">
+              <div className="@container rounded-2xl border border-black/[0.06] bg-[#fbfaf7] p-4">
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex min-w-0 items-start gap-3">
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-slate-600 shadow-sm">
@@ -719,8 +720,8 @@ export default function SettingsPanel() {
                   </div>
                 </div>
 
-                <div className="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_180px_160px]">
-                  <div className="block min-w-0">
+                <div className="mt-4 grid items-start gap-4 @min-[24rem]:grid-cols-2 @min-[38rem]:grid-cols-[minmax(0,1fr)_180px_160px]">
+                  <div className="min-w-0 @min-[24rem]:col-span-2 @min-[38rem]:col-span-1">
                     <ModelPicker
                       id="image-model-name"
                       value={imageModelName}
@@ -729,6 +730,7 @@ export default function SettingsPanel() {
                       apiKey={effectiveImageApiKey}
                       label="图片模型名称"
                       placeholder="例如 dall-e-3、flux-schnell、sdxl"
+                      actionsAfterInput
                       disabled={!imageModelEnabled}
                       compact
                       quickPresets={[
@@ -738,8 +740,8 @@ export default function SettingsPanel() {
                       ]}
                     />
                   </div>
-                  <label className="block">
-                    <span className="mb-2 block text-xs font-bold text-slate-600">接口协议</span>
+                  <label className="block space-y-1.5">
+                    <span className="block text-xs font-bold text-slate-600">接口协议</span>
                     <select
                       value={imageModelProtocol}
                       onChange={(event) => setImageModelProtocol(event.target.value as 'OPENAI_IMAGES' | 'OPENAI_CHAT')}
@@ -750,8 +752,8 @@ export default function SettingsPanel() {
                       <option value="OPENAI_CHAT">Chat 图片输出</option>
                     </select>
                   </label>
-                  <label className="block">
-                    <span className="mb-2 block text-xs font-bold text-slate-600">默认尺寸</span>
+                  <label className="block space-y-1.5">
+                    <span className="block text-xs font-bold text-slate-600">默认尺寸</span>
                     <select
                       value={imageModelSize}
                       onChange={(event) => setImageModelSize(event.target.value)}
