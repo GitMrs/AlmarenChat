@@ -3,10 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Brain, Check, ChevronDown, ChevronRight, ChevronUp, Eye, LayoutGrid, Loader2, MessageCircle, Mic, MicOff, Pause, PhoneCall, PhoneOff, Play, RotateCcw, SendHorizonal, Settings, Shirt, Sliders, Smile, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
+import { Brain, Check, ChevronDown, ChevronRight, ChevronUp, Eye, LayoutGrid, Loader2, MessageCircle, Mic, MicOff, Pause, PhoneCall, Play, RotateCcw, SendHorizonal, Settings, Shirt, Sliders, Smile, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import CompanionStage, { type FramingMode, type StageHandle, type StageSnapshot, type TouchRegion } from './CompanionStage';
-import CallOverlay, { type CallPhase } from './CallOverlay';
-import { CallSoundManager, VoiceRecognitionManager } from '@/lib/companion/call-audio';
+import CallOverlay from './CallOverlay';
+import { useCompanionCall } from './useCompanionCall';
+import { VoiceRecognitionManager } from '@/lib/companion/call-audio';
 import { companionCharacters, type CompanionCharacter, type CompanionSkin } from '@/lib/companion/catalog';
 import { getRandomTapLine, getRapidTapLine, getRandomStartupLine, getRandomDragLine, getTouchVoiceLine, type VoiceLine } from '@/lib/companion/voice';
 import '@/app/companion/companion.css';
@@ -16,7 +17,6 @@ import { getCompanionReplyReaction, type CompanionReply } from '@/lib/companion/
 import { primeChatAudio } from '@/lib/companion/chat-audio';
 import { tts } from '@/lib/client/api';
 import { cleanMarkdownForTTS } from '@/lib/tts/markdown-cleaner';
-import { playChunkedMp3 } from '@/lib/companion/stream-audio';
 import MessageReasoning from '@/components/chat/MessageReasoning';
 import { TOUCH_DRAG_SLOP, TOUCH_HOLD_MS, TOUCH_VOICE_GAP_MS, TOUCH_COMBO_MS } from '@/lib/companion/touch-feedback.mjs';
 
@@ -28,12 +28,6 @@ interface CompanionDisplayMessage {
   isSticker?: boolean;
 }
 
-interface CallTranscriptMessage {
-  id: string;
-  sender: 'user' | 'companion';
-  text: string;
-}
-
 function getInitialMotion(charId: string): string {
   return getCompanionBehavior(charId).initialMotion;
 }
@@ -42,20 +36,6 @@ function getRandomIdleMotion(charId: string, currentMotionId: string): string {
   const pool = getCompanionBehavior(charId).idlePool;
   const candidates = pool.filter(id => id !== currentMotionId);
   return candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
-}
-
-function splitSpeechText(text: string): string[] {
-  const normalized = text.replace(/\s+/g, ' ').trim();
-  if (!normalized) return [];
-  const chunks: string[] = [];
-  let rest = normalized;
-  while (rest.length > 0) {
-    const match = rest.match(/^(.{16,180}?[。！？!?；;]|.{80,180}(?:，|,|：|:)|.{1,180}$)/);
-    const part = match?.[1]?.trim() || rest.slice(0, 180).trim();
-    chunks.push(part);
-    rest = rest.slice(part.length).trim();
-  }
-  return chunks.filter(Boolean);
 }
 
 function releaseAudio(audio: HTMLAudioElement) {
@@ -75,7 +55,8 @@ export interface CompanionPreviewProps {
   onBackToChat?: () => void;
   onCompanionSkinChange?: (skin: CompanionSkin) => void;
   externalMessages?: Array<{ id: string; role: 'user' | 'assistant' | 'system' | string; content: string; reasoning?: string }>;
-  onSendMessage?: (content: string) => Promise<void>;
+  onSendMessage?: (content: string) => Promise<void | boolean>;
+  onCancelReply?: () => void;
   onOpenContext?: () => void;
   isStreaming?: boolean;
   streamingContent?: string;
@@ -84,6 +65,7 @@ export interface CompanionPreviewProps {
   onDraftChange?: (value: string) => void;
   reply?: CompanionReply | null;
   voice?: string;
+  keyboardOpen?: boolean;
 }
 
 export default function CompanionPreview({
@@ -92,6 +74,7 @@ export default function CompanionPreview({
   onCompanionSkinChange,
   externalMessages,
   onSendMessage,
+  onCancelReply,
   onOpenContext,
   isStreaming = false,
   streamingContent = '',
@@ -100,6 +83,7 @@ export default function CompanionPreview({
   onDraftChange,
   reply,
   voice,
+  keyboardOpen = false,
 }: CompanionPreviewProps = {}) {
   const character = companionCharacters.find(candidate => candidate.id === initialCharId) ?? companionCharacters[0];
   return (
@@ -110,6 +94,7 @@ export default function CompanionPreview({
       onCompanionSkinChange={onCompanionSkinChange}
       externalMessages={externalMessages}
       onSendMessage={onSendMessage}
+      onCancelReply={onCancelReply}
       onOpenContext={onOpenContext}
       isStreaming={isStreaming}
       streamingContent={streamingContent}
@@ -118,6 +103,7 @@ export default function CompanionPreview({
       onDraftChange={onDraftChange}
       reply={reply}
       voice={voice}
+      keyboardOpen={keyboardOpen}
     />
   );
 }
@@ -127,7 +113,8 @@ interface CompanionSessionProps {
   onBackToChat?: () => void;
   onCompanionSkinChange?: (skin: CompanionSkin) => void;
   externalMessages?: Array<{ id: string; role: 'user' | 'assistant' | 'system' | string; content: string; reasoning?: string }>;
-  onSendMessage?: (content: string) => Promise<void>;
+  onSendMessage?: (content: string) => Promise<void | boolean>;
+  onCancelReply?: () => void;
   onOpenContext?: () => void;
   isStreaming?: boolean;
   streamingContent?: string;
@@ -136,6 +123,7 @@ interface CompanionSessionProps {
   onDraftChange?: (value: string) => void;
   reply?: CompanionReply | null;
   voice?: string;
+  keyboardOpen?: boolean;
 }
 
 function CompanionSession({
@@ -144,6 +132,7 @@ function CompanionSession({
   onCompanionSkinChange,
   externalMessages,
   onSendMessage,
+  onCancelReply,
   onOpenContext,
   isStreaming = false,
   streamingContent = '',
@@ -152,10 +141,17 @@ function CompanionSession({
   onDraftChange,
   reply,
   voice,
+  keyboardOpen = false,
 }: CompanionSessionProps) {
   const router = useRouter();
   const stage = useRef<StageHandle>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const panelTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const mobileFollowRef = useRef(true);
+  const desktopFollowRef = useRef(true);
   const bubbleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [motionId, setMotionId] = useState(() => getInitialMotion(character.id));
   const [expressionId, setExpressionId] = useState('');
@@ -188,7 +184,15 @@ function CompanionSession({
   const [autoIdle, setAutoIdle] = useState(true);
   const [autoBlink, setAutoBlink] = useState(true);
   const [lookAt, setLookAt] = useState(true);
-  const [panelCollapsed, setPanelCollapsed] = useState(true);
+  const [activePanel, setActivePanel] = useState<'wardrobe' | 'settings' | 'controls' | null>(null);
+  const panelCollapsed = activePanel !== 'controls';
+  const wardrobeOpen = activePanel === 'wardrobe';
+  const settingsOpen = activePanel === 'settings';
+  const openPanel = (panel: 'wardrobe' | 'settings' | 'controls', trigger: HTMLButtonElement) => {
+    panelTriggerRef.current = trigger;
+    setShowStickers(false);
+    setActivePanel(panel);
+  };
   const [framingMode, setFramingMode] = useState<FramingMode>('auto');
   const [focusOffsetY, setFocusOffsetY] = useState(0);
   const [speed, setSpeed] = useState(1);
@@ -206,7 +210,6 @@ function CompanionSession({
 
   const behavior = useMemo(() => getCompanionBehavior(character.id), [character.id]);
 
-  const [wardrobeOpen, setWardrobeOpen] = useState(false);
   const [currentSkinId, setCurrentSkinId] = useState<string>(() => {
     if (typeof window === 'undefined') return 'original';
     return localStorage.getItem(`almaren_companion_skin_${character.id}`) || 'original';
@@ -247,6 +250,7 @@ function CompanionSession({
   }, [character, activeSkin]);
 
   const handleSelectSkin = (skin: CompanionSkin) => {
+    setActivePanel(null);
     if (skin.id === currentSkinId) return;
     pendingEquipLineRef.current = null;
     comboCountRef.current = 0;
@@ -278,7 +282,7 @@ function CompanionSession({
     }, 4500);
 
     const isOriginalSkin = skin.id === 'original' || skin.id === 'default';
-    if (!isOriginalSkin) {
+    if (!isOriginalSkin && skin.interaction?.equipMessage) {
       pendingEquipLineRef.current = {
         id: `skin-${skin.id}-equip`,
         text: equipText,
@@ -303,7 +307,6 @@ function CompanionSession({
   const [tapParticles, setTapParticles] = useState<{ id: number; x: number; y: number; symbol: string; trail?: boolean }[]>([]);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [chatVoiceNotice, setChatVoiceNotice] = useState<{ messageId: string; status: 'preparing' | 'blocked' | 'failed' } | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     const val = localStorage.getItem('almaren_companion_voice_enabled');
@@ -315,108 +318,73 @@ function CompanionSession({
     return val !== null ? val === 'true' : true;
   });
 
-  // ================= 电话连麦与实时语音状态 =================
-  const [callPhase, setCallPhase] = useState<CallPhase>('idle');
-  const [callDuration, setCallDuration] = useState(0);
-  const [isCallMuted, setIsCallMuted] = useState(false);
-  const [isCallCollapsed, setIsCallCollapsed] = useState(false);
-  const [callHearing, setCallHearing] = useState('');
-  const [callUserText, setCallUserText] = useState('');
-  const [callSubtitle, setCallSubtitle] = useState('');
-  const [callReplying, setCallReplying] = useState(false);
-  const [callTranscript, setCallTranscript] = useState<CallTranscriptMessage[]>([]);
   const [isComposerMicRecording, setIsComposerMicRecording] = useState(false);
-
-  const callSoundsRef = useRef<CallSoundManager | null>(null);
-  const callVoiceRecRef = useRef<VoiceRecognitionManager | null>(null);
   const composerVoiceRecRef = useRef<VoiceRecognitionManager | null>(null);
-  const callTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const callDialTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  const call = useCompanionCall({
+    characterId: character.id, voice, ready: usable, isStreaming, streamingContent, reply, sfxEnabled,
+    onSendMessage, onCancelReply,
+    beforeStart: () => {
+      stopPlayback();
+      composerVoiceRecRef.current?.stop();
+      setIsComposerMicRecording(false);
+      setShowStickers(false);
+      setActivePanel(null);
+      inputRef.current?.blur();
+    },
+    onListening: () => triggerListeningMotion(),
+  });
+  const callPhase = call.phase;
+  const isCallCollapsed = call.collapsed;
+  useEffect(() => () => composerVoiceRecRef.current?.destroy(), []);
   useEffect(() => {
-    return () => {
-      if (callDialTimerRef.current) clearTimeout(callDialTimerRef.current);
-      if (callTimerRef.current) clearInterval(callTimerRef.current);
-      callSoundsRef.current?.stopAll();
-      callVoiceRecRef.current?.destroy();
-      composerVoiceRecRef.current?.destroy();
-    };
-  }, []);
+    if (call.speaking) stage.current?.speak(60000);
+    else if (callPhase !== 'idle') stage.current?.stopSpeaking();
+  }, [call.speaking, callPhase]);
 
-  // 通话中播放 AI 语音时暂停麦克风，避免把扬声器里的回复重新识别成用户输入。
+  // The chat page owns the viewport. Panels use the browser's top layer so
+  // opening them cannot resize the stage or leave background controls active.
   useEffect(() => {
-    if (callPhase !== 'connected') return;
-    if (isSpeaking || isCallMuted) {
-      callVoiceRecRef.current?.stop();
+    if (!activePanel) {
+      panelTriggerRef.current?.focus({ preventScroll: true });
       return;
     }
-    callVoiceRecRef.current?.start();
-  }, [callPhase, isSpeaking, isCallMuted]);
-
-
-
-  // 移动端视口动态适配（精准兼容 iOS Safari 顶底栏、Chrome、微信 Webview 与软键盘弹起）
-  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    dialog.showModal?.();
+    return () => { if (dialog.open) dialog.close(); };
+  }, [activePanel]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const updateViewport = () => {
-      const vv = window.visualViewport;
-      // visualViewport 动态反映扣除 iOS Safari 底栏/顶栏以及软键盘后的真实可视高度
-      const height = vv ? vv.height : window.innerHeight;
-      const isInputActive = Boolean(
-        document.activeElement &&
-        (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')
-      );
-      const keyboardOpen = Boolean(isInputActive && vv && (window.innerHeight - vv.height > 60));
-
-      setIsKeyboardOpen(keyboardOpen);
-      document.documentElement.style.setProperty('--companion-vh', `${height}px`);
-
-      if (keyboardOpen) {
-        setTimeout(() => {
-          chatStreamRef.current?.scrollTo({ top: chatStreamRef.current.scrollHeight, behavior: 'smooth' });
-        }, 80);
-        if (window.scrollY !== 0) {
-          window.scrollTo(0, 0);
-          document.body.scrollTop = 0;
-        }
-      }
+    const input = inputRef.current;
+    if (!input) return;
+    const resize = () => {
+      input.style.height = 'auto';
+      input.style.height = `${Math.max(44, Math.min(120, input.scrollHeight))}px`;
     };
+    resize();
+    if (typeof ResizeObserver === 'undefined') return;
+    let previousWidth = input.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (input.clientWidth === previousWidth) return;
+      previousWidth = input.clientWidth;
+      resize();
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [messageText]);
 
-    updateViewport();
-
-    const vv = window.visualViewport;
-    if (vv) {
-      vv.addEventListener('resize', updateViewport);
-      vv.addEventListener('scroll', updateViewport);
-    }
-    window.addEventListener('resize', updateViewport);
-    window.addEventListener('orientationchange', updateViewport);
-
-    const handleFocusIn = () => {
-      setTimeout(updateViewport, 100);
-      setTimeout(updateViewport, 300);
+  useEffect(() => {
+    const dock = dockRef.current;
+    if (!dock) return;
+    const resize = () => {
+      const height = dock.getBoundingClientRect().height;
+      if (height > 0) workspaceRef.current?.style.setProperty('--companion-dock-height', `${height}px`);
     };
-
-    const handleFocusOut = () => {
-      setTimeout(updateViewport, 100);
-    };
-
-    window.addEventListener('focusin', handleFocusIn);
-    window.addEventListener('focusout', handleFocusOut);
-
-    return () => {
-      if (vv) {
-        vv.removeEventListener('resize', updateViewport);
-        vv.removeEventListener('scroll', updateViewport);
-      }
-      window.removeEventListener('resize', updateViewport);
-      window.removeEventListener('orientationchange', updateViewport);
-      window.removeEventListener('focusin', handleFocusIn);
-      window.removeEventListener('focusout', handleFocusOut);
-    };
+    resize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(resize);
+    observer.observe(dock);
+    return () => observer.disconnect();
   }, []);
 
   const toggleVoice = (enabled: boolean) => {
@@ -469,7 +437,6 @@ function CompanionSession({
   const chatAudioRef = useRef<HTMLAudioElement | null>(null);
   const chatPlaybackRef = useRef(0);
   const chatObjectUrlRef = useRef<string | null>(null);
-  const streamCleanupRef = useRef<(() => void) | null>(null);
   const isComposingRef = useRef(false);
   const lastReplyIdRef = useRef(reply?.id);
   const voiceEnabledRef = useRef(voiceEnabled);
@@ -507,8 +474,6 @@ function CompanionSession({
     chatPlaybackRef.current++;
     chatAbortControllerRef.current?.abort();
     chatAbortControllerRef.current = null;
-    streamCleanupRef.current?.();
-    streamCleanupRef.current = null;
     const audio = currentAudioRef.current;
     currentAudioRef.current = null;
     if (audio) releaseAudio(audio);
@@ -525,10 +490,6 @@ function CompanionSession({
 
   const primeReplyAudio = () => {
     stopPlayback();
-    if (callPhase === 'connected' && voiceEnabledRef.current) {
-      // 用户说完后到 AI 音频真正开始播放前，继续保持麦克风关闭。
-      setIsSpeaking(true);
-    }
     if (!voiceEnabledRef.current) return;
     const audio = chatAudioRef.current || new Audio();
     chatAudioRef.current = audio;
@@ -555,13 +516,7 @@ function CompanionSession({
   const playChatReply = async (message: CompanionReply) => {
     const text = cleanMarkdownForTTS(message.content);
     if (!voiceEnabledRef.current || !text) return;
-    if (callPhase === 'connected') {
-      // TTS 合成阶段也先暂停收音，避免网络延迟期间用户说话和即将播放的回复串在一起。
-      callVoiceRecRef.current?.stop();
-    }
     stopPlayback();
-    // 合成期间也视为“AI 正在说话”，保持收音暂停，直到本轮播放结束。
-    if (callPhase === 'connected') setIsSpeaking(true);
     const playback = chatPlaybackRef.current;
     const controller = new AbortController();
     chatAbortControllerRef.current = controller;
@@ -574,57 +529,6 @@ function CompanionSession({
       setChatVoiceNotice({ messageId: message.id, status: 'failed' });
     };
     try {
-      const canStreamCallAudio = callPhase === 'connected'
-        && typeof voice === 'string'
-        && voice.startsWith('fish-')
-        && typeof window !== 'undefined'
-        && 'MediaSource' in window
-        && MediaSource.isTypeSupported('audio/mpeg');
-      if (canStreamCallAudio) {
-        const audio = chatAudioRef.current || new Audio();
-        chatAudioRef.current = audio;
-        currentAudioRef.current = audio;
-        audio.onplaying = () => {
-          if (!isCurrent()) return;
-          isPlayingVoiceRef.current = true;
-          setChatVoiceNotice(null);
-          setIsSpeaking(true);
-          stage.current?.speak(Math.max(2000, text.length * 180));
-        };
-        // 流式播放由 playChunkedMp3 在 audio 真正 ended 后推进下一句。
-        audio.onended = null;
-        audio.onpause = () => {
-          if (!isCurrent()) return;
-          setIsSpeaking(false);
-          stage.current?.stopSpeaking();
-        };
-        // 短回复使用一个完整音频流。拆成多个句子会在 MediaSource 切换时
-        // 造成后一段尚未接上就触发 ended，听感上像只播放了半句话。
-        const segments = text.length <= 180 ? [text] : splitSpeechText(text);
-        let segmentIndex = 0;
-        const playNextSegment = async (): Promise<void> => {
-          if (!isCurrent() || segmentIndex >= segments.length) return;
-          streamCleanupRef.current?.();
-          streamCleanupRef.current = null;
-          const segment = segments[segmentIndex++];
-          const body = await tts.stream(segment, { voice }, controller.signal);
-          if (!isCurrent()) return;
-          streamCleanupRef.current = await playChunkedMp3(audio, body, controller.signal, {
-            onPlaying: () => {
-              isPlayingVoiceRef.current = true;
-              setChatVoiceNotice(null);
-              stage.current?.speak(Math.max(1200, segment.length * 180));
-            },
-            onError: failed,
-            onEnded: () => {
-              if (segmentIndex < segments.length) void playNextSegment().catch(failed);
-              else if (isCurrent()) stopPlayback();
-            },
-          });
-        };
-        await playNextSegment();
-        return;
-      }
       const blob = await tts.synthesizeBlob(text, { voice }, controller.signal);
       if (!isCurrent()) return;
       const audio = chatAudioRef.current || new Audio();
@@ -662,15 +566,6 @@ function CompanionSession({
   useEffect(() => {
     if (!ready || !reply || reply.id === lastReplyIdRef.current) return;
     lastReplyIdRef.current = reply.id;
-    if (callPhase === 'connected') {
-      setCallReplying(false);
-    }
-    if (callPhase === 'connected') {
-      setCallSubtitle(reply.content);
-      setCallTranscript(current => current.some(message => message.id === reply.id)
-        ? current
-        : [...current, { id: reply.id, sender: 'companion', text: reply.content }]);
-    }
     const reaction = getCompanionReplyReaction(character, reply.emotion);
     if (reaction.motionId) {
       if (motionId === reaction.motionId) stage.current?.restart();
@@ -680,7 +575,7 @@ function CompanionSession({
     setExpressionId(reaction.expressionId);
     if (expressionResetTimerRef.current) clearSessionTimeout(expressionResetTimerRef.current);
     expressionResetTimerRef.current = setSessionTimeout(() => setExpressionId(''), 4000);
-    void playChatReply(reply);
+    if (callPhase === 'idle') void playChatReply(reply);
   }, [reply, ready, callPhase]);
 
   const selectTapLine = (kind: 'tap' | 'rapid' | 'surrender' | 'hold', region?: TouchRegion): VoiceLine => {
@@ -1298,21 +1193,16 @@ function CompanionSession({
     playTapVoice(combo);
   };
 
-  // 智能平滑触底：当消息列表或正在回复状态更新时，平滑滚动至最底部
-  useEffect(() => {
-    const el = chatStreamRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    const deskEl = desktopChatStreamRef.current;
-    if (deskEl) deskEl.scrollTo({ top: deskEl.scrollHeight, behavior: 'smooth' });
-  }, [activeMessages, effectiveIsReplying, desktopTab]);
+  const recordChatScroll = (element: HTMLDivElement, follow: React.MutableRefObject<boolean>) => {
+    follow.current = element.scrollHeight - element.clientHeight - element.scrollTop <= 32;
+  };
 
-  // 初次载入时直接触底展示最新气泡
   useEffect(() => {
-    const el = chatStreamRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-    const deskEl = desktopChatStreamRef.current;
-    if (deskEl) deskEl.scrollTop = deskEl.scrollHeight;
-  }, []);
+    const mobile = chatStreamRef.current;
+    const desktop = desktopChatStreamRef.current;
+    if (mobile && mobileFollowRef.current) mobile.scrollTop = mobile.scrollHeight;
+    if (desktop && desktopFollowRef.current) desktop.scrollTop = desktop.scrollHeight;
+  }, [activeMessages, effectiveIsReplying, desktopTab, keyboardOpen]);
 
   const replay = () => {
     stage.current?.restart();
@@ -1337,176 +1227,38 @@ function CompanionSession({
     e?.preventDefault();
     if (isComposingRef.current) return;
     const text = messageText.trim();
-    if (!text || isStreaming) return;
+    if (!text || isStreaming || !usable || callPhase !== 'idle') return;
+    mobileFollowRef.current = true;
+    desktopFollowRef.current = true;
     primeReplyAudio();
     setShowStickers(false);
     triggerListeningMotion();
     onSendMessage?.(text).catch(console.error);
   };
 
-  const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && (isComposingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
       event.preventDefault();
+      return;
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      handleSendMessage();
     }
   };
 
   const handleQuickPrompt = (item: QuickPromptItem) => {
-    if (isStreaming) return;
+    if (isStreaming || callPhase !== 'idle') return;
+    mobileFollowRef.current = true;
+    desktopFollowRef.current = true;
     primeReplyAudio();
     setShowStickers(false);
     triggerListeningMotion(item.motion);
     onSendMessage?.(item.userText).catch(console.error);
   };
 
-  const startCallVoiceRecognition = () => {
-    if (!VoiceRecognitionManager.isSupported()) {
-      console.warn('[Call] Web Speech API not supported in this browser');
-      return;
-    }
-    if (!callVoiceRecRef.current) {
-      callVoiceRecRef.current = new VoiceRecognitionManager({
-        onInterimResult: (interim) => {
-          setCallHearing(interim);
-          triggerListeningMotion();
-        },
-        onFinalResult: (finalText) => {
-          setCallHearing('');
-          setCallUserText(finalText);
-          // 一句话完成后先停收音，等本轮 AI 回复播放结束再恢复。
-          callVoiceRecRef.current?.stop();
-          if (!finalText || isStreaming) return;
-          setCallTranscript(current => [...current, {
-            id: `call-user-${Date.now()}`,
-            sender: 'user',
-            text: finalText,
-          }]);
-          setCallReplying(true);
-          primeReplyAudio();
-          triggerListeningMotion();
-          onSendMessage?.(finalText).catch(error => {
-            setCallReplying(false);
-            console.error(error);
-          });
-        },
-        onError: (err) => {
-          console.warn('[Call VoiceRecognition error]:', err);
-        },
-      });
-    }
-    callVoiceRecRef.current.start();
-  };
-
-  const handleStartCall = () => {
-    if (callPhase === 'dialing' || callPhase === 'answering' || callPhase === 'connected') return;
-    stopPlayback();
-    setCallPhase('dialing');
-    setCallDuration(0);
-    setCallHearing('');
-    setCallUserText('');
-    setCallSubtitle('');
-    setCallReplying(false);
-    setCallTranscript([]);
-    setIsCallCollapsed(false);
-    setIsCallMuted(false);
-
-    if (!callSoundsRef.current) {
-      callSoundsRef.current = new CallSoundManager();
-    }
-    callSoundsRef.current.playRing();
-    triggerListeningMotion();
-    // 必须在用户点击的同步调用链里启动识别，否则浏览器可能拒绝麦克风权限。
-    // 每次呼叫随机等待 5～10 秒接通，但麦克风权限申请提前完成。
-    startCallVoiceRecognition();
-
-    if (callDialTimerRef.current) clearTimeout(callDialTimerRef.current);
-    callDialTimerRef.current = setTimeout(() => {
-      if (!sessionActiveRef.current) return;
-      callSoundsRef.current?.playConnect();
-      setCallPhase('answering');
-      setCallReplying(false);
-      callDialTimerRef.current = setTimeout(() => {
-        if (!sessionActiveRef.current) return;
-        setCallPhase('connected');
-      }, 1000);
-    }, 5_000 + Math.floor(Math.random() * 5_001));
-  };
-
-  // 接通确认展示完毕后再播放问候，使用当前 connected 状态的播放链路。
-  useEffect(() => {
-    if (callPhase !== 'connected') return;
-    callTimerRef.current = setInterval(() => setCallDuration(d => d + 1), 1000);
-      const greeting = character.id === 'yume'
-        ? '喂喂~ 是你呀！今天有什么悄悄话要跟我说吗？✨'
-        : '喂~ 收到你的电话啦！今天过得顺心吗，快跟我说说吧🌸';
-      setCallSubtitle(greeting);
-
-      const pseudoReply: CompanionReply = {
-        id: `call-greeting-${Date.now()}`,
-        content: greeting,
-        emotion: 'happy',
-      };
-      setCallTranscript([{ id: pseudoReply.id, sender: 'companion', text: greeting }]);
-      void playChatReply(pseudoReply);
-    return () => {
-      if (callTimerRef.current) clearInterval(callTimerRef.current);
-    };
-  }, [callPhase]);
-
-  const handleHangUp = () => {
-    if (callDialTimerRef.current) {
-      clearTimeout(callDialTimerRef.current);
-      callDialTimerRef.current = null;
-    }
-    if (callTimerRef.current) {
-      clearInterval(callTimerRef.current);
-      callTimerRef.current = null;
-    }
-    callVoiceRecRef.current?.stop();
-    callSoundsRef.current?.playHangUp();
-    setCallPhase('idle');
-    setCallReplying(false);
-    stopPlayback();
-  };
-
-  const handleToggleCallMute = () => {
-    setIsCallMuted(prev => {
-      const next = !prev;
-      if (next) {
-        callVoiceRecRef.current?.stop();
-      } else {
-        callVoiceRecRef.current?.start();
-      }
-      return next;
-    });
-  };
-
-  const handleToggleCallCollapse = () => {
-    setIsCallCollapsed(c => !c);
-  };
-
-  const handleDismissCallEnded = () => {
-    setCallPhase('idle');
-    setCallReplying(false);
-    callSoundsRef.current?.stopAll();
-  };
-
-  const handleCallManualSend = (text: string) => {
-    if (!text.trim() || isStreaming) return;
-    setCallTranscript(current => [...current, {
-      id: `call-user-${Date.now()}`,
-      sender: 'user',
-      text: text.trim(),
-    }]);
-    setCallReplying(true);
-    primeReplyAudio();
-    triggerListeningMotion();
-    onSendMessage?.(text.trim()).catch(error => {
-      setCallReplying(false);
-      console.error(error);
-    });
-  };
-
   const handleToggleComposerMic = () => {
+    if (callPhase !== 'idle') return;
     if (!VoiceRecognitionManager.isSupported()) {
       alert('当前浏览器未开放或不支持 Web Speech 语音识别，建议使用 Chrome / Edge 或 Safari 访问。');
       return;
@@ -1520,6 +1272,7 @@ function CompanionSession({
     triggerListeningMotion();
     if (!composerVoiceRecRef.current) {
       composerVoiceRecRef.current = new VoiceRecognitionManager({
+        continuous: false,
         onInterimResult: (interim) => {
           onDraftChange?.(interim);
         },
@@ -1560,7 +1313,7 @@ function CompanionSession({
       void playPreparedReply(reply.id);
     } else {
       primeReplyAudio();
-      void playChatReply(reply);
+      if (callPhase === 'idle') void playChatReply(reply);
     }
   };
 
@@ -1585,8 +1338,9 @@ function CompanionSession({
       data-call-expanded={callPhase === 'dialing' || callPhase === 'answering' || (callPhase === 'connected' && !isCallCollapsed)}
     >
       <div
+        ref={workspaceRef}
         className={`companion-workspace ${panelCollapsed ? 'is-collapsed' : ''}`}
-        data-keyboard-open={isKeyboardOpen ? 'true' : 'false'}
+        data-keyboard-open={keyboardOpen ? 'true' : 'false'}
       >
         <section
           className={`companion-scene ${sceneBg !== 'none' ? `has-custom-bg companion-scene--${sceneBg}` : ''}`}
@@ -1635,7 +1389,7 @@ function CompanionSession({
                 <button
                   type="button"
                   className={`companion-hud-chip companion-hud-chip--btn companion-hud-chip--compact companion-hud-chip--wardrobe ${wardrobeOpen ? 'is-active' : ''}`}
-                  onClick={() => setWardrobeOpen(true)}
+                  onClick={e => openPanel('wardrobe', e.currentTarget)}
                   title={`换装衣橱 · 当前【${activeSkin?.name || '经典初见'}】`}
                   aria-label={`打开换装衣橱，当前穿戴${activeSkin?.name || '经典初见'}`}
                   aria-pressed={wardrobeOpen}
@@ -1672,7 +1426,7 @@ function CompanionSession({
               <button
                 type="button"
                 className={`companion-stage-chip companion-stage-chip--icon ${wardrobeOpen ? 'is-active' : ''}`}
-                onClick={() => setWardrobeOpen(true)}
+                onClick={e => openPanel('wardrobe', e.currentTarget)}
                 title={`换装衣橱 · 当前穿戴【${activeSkin?.name || '经典初见'}】`}
                 aria-label="换装衣橱"
               >
@@ -1695,7 +1449,7 @@ function CompanionSession({
             <button
               type="button"
               className="companion-stage-chip companion-stage-chip--icon"
-              onClick={() => setSettingsOpen(true)}
+              onClick={e => openPanel('settings', e.currentTarget)}
               title="伴侣偏好设置"
               aria-label="伴侣偏好设置"
             >
@@ -1705,7 +1459,7 @@ function CompanionSession({
               <button
                 type="button"
                 className="companion-stage-chip companion-stage-chip--icon companion-stage-chip--sub"
-                onClick={() => setPanelCollapsed(false)}
+                onClick={e => openPanel('controls', e.currentTarget)}
                 title="打开伴侣动作与视角调节抽屉（开发者）"
                 aria-label="打开伴侣动作与视角调节抽屉"
               >
@@ -1729,7 +1483,7 @@ function CompanionSession({
             framingMode={callPhase === 'dialing' || callPhase === 'answering' || callPhase === 'connected' ? 'half' : framingMode}
             autoBlink={autoBlink}
             lookAt={lookAt}
-            speaking={isSpeaking}
+            speaking={isSpeaking || call.speaking}
             onReady={() => setReady(true)}
             onError={setError}
             onEnded={handleMotionEnded}
@@ -1782,7 +1536,7 @@ function CompanionSession({
             aria-live="polite"
             aria-label="最近对话"
           >
-            <div className="companion-chat-stream" ref={chatStreamRef}>
+            <div className="companion-chat-stream" ref={chatStreamRef} onScroll={e => recordChatScroll(e.currentTarget, mobileFollowRef)}>
               {activeMessages.map(msg => (
                 <div
                   key={msg.id}
@@ -1826,14 +1580,14 @@ function CompanionSession({
           </div>
 
           {/* Quick Reactions 快捷表情/提示浮块 (点击底栏笑脸按钮展开) */}
-          {showStickers && (
+          {showStickers && !activePanel && (
             <>
               <div
                 className="companion-quick-backdrop"
                 onClick={() => setShowStickers(false)}
                 aria-hidden="true"
               />
-              <div className="companion-quick-reactions" role="region" aria-label="快捷互动">
+              <div id="companion-quick-reactions" className="companion-quick-reactions" role="region" aria-label="快捷互动">
                 <div className="companion-quick-scroll">
                   {behavior.quickPrompts.map(item => (
                   <button
@@ -1841,7 +1595,7 @@ function CompanionSession({
                     type="button"
                     className="companion-quick-chip"
                     onClick={() => handleQuickPrompt(item)}
-                    disabled={!usable || isStreaming}
+                    disabled={!usable || isStreaming || callPhase !== 'idle'}
                   >
                     <span className="companion-quick-emoji">{item.emoji}</span>
                     <span>{item.label}</span>
@@ -1855,90 +1609,90 @@ function CompanionSession({
           {/* 通话全屏沉浸浮层与最小化顶部胶囊 */}
           <CallOverlay
             character={character}
-            activeSkin={activeSkin}
             phase={callPhase}
-            duration={callDuration}
-            isMuted={isCallMuted}
-            onToggleMute={handleToggleCallMute}
-            onHangUp={handleHangUp}
-            onInterrupt={stopPlayback}
+            duration={call.duration}
+            isMuted={call.muted}
+            onToggleMute={call.toggleMute}
+            onHangUp={call.hangUp}
+            onInterrupt={call.interrupt}
             isCollapsed={isCallCollapsed}
-            onToggleCollapse={handleToggleCallCollapse}
-            hearingText={callHearing}
-            userText={callUserText}
-            subtitleText={callSubtitle}
-            transcript={callTranscript}
-            isReplying={callPhase === 'connected' && (isStreaming || callReplying)}
-            isSpeaking={isSpeaking}
-            isPreparingAudio={chatVoiceNotice?.status === 'preparing'}
-            isUserSpeaking={Boolean(callHearing)}
-            onManualSend={handleCallManualSend}
-            onDismissEnded={handleDismissCallEnded}
+            onToggleCollapse={call.toggleCollapse}
+            hearingText={call.hearing}
+            userText={call.userText}
+            subtitleText={call.subtitle}
+            isReplying={call.busy}
+            isSpeaking={call.speaking}
+            isPreparingAudio={call.preparing}
+            activity={call.activity}
+            error={call.error?.message}
+            onRetry={call.retry}
+            showInput={call.typing}
+            onTypingChange={call.setTyping}
+            onManualSend={call.submit}
+            onUseText={call.useTextInstead}
           />
 
-          {/* 灵动胶囊底栏 (Candy Dockbar: 表情互动 + 消息输入 + 发送) */}
-          <div className="companion-dockbar" role="toolbar" aria-label="伴侣快捷交互栏">
-            <div className="companion-dock" data-character={character.id}>
-              {onOpenContext && <button type="button" onClick={onOpenContext} disabled={isStreaming} className="companion-dock-btn" aria-label="查看上下文与记忆" title="查看上下文与记忆"><Brain size={18} /></button>}
-              {/* 1. 表情/快捷互动切换按钮 */}
+          <div ref={dockRef} className="companion-dockbar" role="toolbar" aria-label="伴侣快捷交互栏">
+            <form className="companion-dock companion-composer" data-character={character.id} onSubmit={handleSendMessage}>
+              <textarea
+                ref={inputRef}
+                rows={1}
+                enterKeyHint="send"
+                className="companion-composer-input"
+                aria-label="聊天消息"
+                placeholder={callPhase !== 'idle' ? '通话中，可先写下聊天草稿…' : effectiveIsReplying ? '可以先写下一句…' : isComposerMicRecording ? '正在倾听你说的话…' : `和${character.name}聊聊…`}
+                value={messageText}
+                onFocus={() => setShowStickers(false)}
+                onChange={e => onDraftChange?.(e.target.value)}
+                onCompositionStart={() => { isComposingRef.current = true; }}
+                onCompositionEnd={() => { isComposingRef.current = false; }}
+                onKeyDown={handleComposerKeyDown}
+              />
               <button
-                type="button"
-                className={`companion-dock-btn companion-dock-btn--candy ${showStickers ? 'is-active' : ''}`}
-                aria-label="快捷互动表情"
-                title="快捷互动表情"
-                onClick={() => setShowStickers(v => !v)}
+                type="submit"
+                className={`companion-dock-btn companion-dock-btn--send ${messageText.trim() && !effectiveIsReplying ? 'is-ready' : 'is-disabled'}`}
+                disabled={!messageText.trim() || !usable || effectiveIsReplying || callPhase !== 'idle'}
+                aria-label="发送消息"
+                title={callPhase !== 'idle' ? '请先挂断电话再发送聊天消息' : effectiveIsReplying ? '正在回复，草稿会保留' : '发送消息'}
               >
-                <Smile size={18} />
+                {effectiveIsReplying ? <Loader2 size={18} className="companion-spinner" /> : <SendHorizonal size={18} />}
               </button>
-
-              {/* 2. 拨打电话连麦按钮 */}
-              {/* <button
-                type="button"
-                className={`companion-dock-btn companion-dock-btn--call ${callPhase !== 'idle' ? 'is-active' : ''}`}
-                aria-label="和伴侣语音通话"
-                title="开启语音电话"
-                onClick={handleStartCall}
-              >
-                <PhoneCall size={18} />
-              </button> */}
-
-              {/* 3. 消息输入框 */}
-              <form className="companion-composer" onSubmit={handleSendMessage}>
-                <input
-                  ref={inputRef}
-                  type="text"
-                  className="companion-composer-input"
-                  placeholder={effectiveIsReplying ? `${character.name} 正在认真回复中…` : isComposerMicRecording ? '正在倾听你说的话...' : `和${character.name}聊聊...`}
-                  value={messageText}
-                  onChange={e => onDraftChange?.(e.target.value)}
-                  onCompositionStart={() => { isComposingRef.current = true; }}
-                  onCompositionEnd={() => { isComposingRef.current = false; }}
-                  onKeyDown={handleComposerKeyDown}
-                  disabled={!usable || effectiveIsReplying}
-                />
-              </form>
-
-              {/* 4. 语音麦克风即时录音按钮 (Composer Mic) */}
+            </form>
+            <div className="companion-dock-actions">
               <button
                 type="button"
-                className={`companion-dock-btn companion-dock-btn--mic ${isComposerMicRecording ? 'is-recording' : ''}`}
-                aria-label={isComposerMicRecording ? '正在听你说...' : '麦克风语音输入'}
-                title={isComposerMicRecording ? '点击结束语音' : '点击按麦克风说话'}
+                className={`companion-dock-action ${showStickers ? 'is-active' : ''}`}
+                aria-label={showStickers ? '显示聊天记录' : '快捷互动表情'}
+                aria-expanded={showStickers}
+                aria-controls="companion-quick-reactions"
+                disabled={callPhase !== 'idle'}
+                onClick={() => { inputRef.current?.blur(); setShowStickers(value => !value); }}
+              >
+                {showStickers ? <MessageCircle size={16} /> : <Smile size={16} />}
+                <span>{showStickers ? '聊天' : '互动'}</span>
+              </button>
+              <button
+                type="button"
+                className={`companion-dock-action ${isComposerMicRecording ? 'is-recording' : ''}`}
+                disabled={effectiveIsReplying || callPhase !== 'idle'}
+                aria-label={isComposerMicRecording ? '正在听你说…' : '麦克风语音输入'}
                 onClick={handleToggleComposerMic}
               >
-                {isComposerMicRecording ? <MicOff size={18} /> : <Mic size={18} />}
+                {isComposerMicRecording ? <MicOff size={16} /> : <Mic size={16} />}
+                <span>{isComposerMicRecording ? '结束录音' : '语音'}</span>
               </button>
-
-              {/* 5. 发送按钮 */}
-              <button
-                type="button"
-                className={`companion-dock-btn companion-dock-btn--send ${messageText.trim() && !effectiveIsReplying ? 'is-ready' : 'is-disabled'}`}
-                disabled={!messageText.trim() || !usable || effectiveIsReplying}
-                aria-label="发送消息"
-                onClick={handleSendMessage}
-              >
-                <SendHorizonal size={18} />
+              <button type="button" className="companion-dock-action"
+                disabled={!usable || isStreaming || callPhase !== 'idle' || !onSendMessage || !onCancelReply}
+                onClick={call.start} aria-label="和伴侣语音通话">
+                <PhoneCall size={16} /><span>电话</span>
               </button>
+              {onOpenContext && (
+                <button type="button" className="companion-dock-action" disabled={isStreaming || callPhase !== 'idle'}
+                  onClick={() => { inputRef.current?.blur(); setShowStickers(false); onOpenContext(); }}
+                  aria-label="查看上下文与记忆">
+                  <Brain size={16} /><span>记忆</span>
+                </button>
+              )}
             </div>
           </div>
         </section>
@@ -1958,20 +1712,16 @@ function CompanionSession({
               </div>
             </div>
             <div className="companion-console-header-actions">
-              {/* <button
-                type="button"
-                className={`companion-hud-chip companion-hud-chip--btn ${callPhase !== 'idle' ? 'is-active text-emerald-600' : ''}`}
-                onClick={handleStartCall}
-                title="拨打语音电话"
-                aria-label="拨打语音电话"
-              >
-                <PhoneCall size={14} className="text-emerald-600" />
-                <span className="companion-hud-text">打电话</span>
-              </button> */}
+              <button type="button" className="companion-hud-chip companion-hud-chip--btn"
+                disabled={!usable || isStreaming || callPhase !== 'idle' || !onSendMessage || !onCancelReply}
+                onClick={call.start} title="拨打语音电话" aria-label="拨打语音电话">
+                <PhoneCall size={14} /><span className="companion-hud-text">打电话</span>
+              </button>
               <button
                 type="button"
                 className="companion-hud-chip companion-hud-chip--btn"
-                onClick={() => setSettingsOpen(true)}
+                onClick={e => openPanel('settings', e.currentTarget)}
+                disabled={callPhase !== 'idle'}
                 title="伴侣偏好设置"
                 aria-label="伴侣偏好设置"
               >
@@ -2012,7 +1762,7 @@ function CompanionSession({
           {(!isDev || desktopTab === 'chat') ? (
             <div className="companion-desktop-chat-pane">
               {/* 消息滚动流 */}
-              <div className="companion-desktop-chat-stream" ref={desktopChatStreamRef}>
+              <div className="companion-desktop-chat-stream" ref={desktopChatStreamRef} onScroll={e => recordChatScroll(e.currentTarget, desktopFollowRef)}>
                 {activeMessages.map(msg => (
                   <div key={msg.id} className={`companion-bubble-row companion-bubble-row--${msg.sender}`}>
                     <div className={`companion-bubble companion-bubble--${msg.sender} ${msg.isSticker ? 'companion-bubble--sticker' : ''}`}>
@@ -2041,7 +1791,7 @@ function CompanionSession({
                       type="button"
                       className="companion-quick-chip"
                       onClick={() => handleQuickPrompt(item)}
-                      disabled={!usable || isStreaming}
+                      disabled={!usable || isStreaming || callPhase !== 'idle'}
                     >
                       <span className="companion-quick-emoji">{item.emoji}</span>
                       <span>{item.label}</span>
@@ -2053,22 +1803,22 @@ function CompanionSession({
               {/* 桌面端高质感输入栏 */}
               <div className="companion-desktop-composer-box">
                 <form onSubmit={handleSendMessage} className="companion-desktop-composer-form">
-                  {onOpenContext && <button type="button" onClick={onOpenContext} disabled={isStreaming} className="companion-dock-btn mr-2" aria-label="查看上下文与记忆" title="查看上下文与记忆"><Brain size={16} /></button>}
+                  {onOpenContext && <button type="button" onClick={onOpenContext} disabled={isStreaming || callPhase !== 'idle'} className="companion-dock-btn mr-2" aria-label="查看上下文与记忆" title="查看上下文与记忆"><Brain size={16} /></button>}
                   <input
                     type="text"
                     className="companion-desktop-composer-input"
-                    placeholder={effectiveIsReplying ? `${character.name} 正在认真回复中…` : isComposerMicRecording ? '正在倾听你说的话...' : `和${character.name}聊聊... (按 Enter 发送)`}
+                    placeholder={callPhase !== 'idle' ? '通话中，可先写下聊天草稿…' : effectiveIsReplying ? `${character.name} 正在认真回复中…` : isComposerMicRecording ? '正在倾听你说的话...' : `和${character.name}聊聊... (按 Enter 发送)`}
                     value={messageText}
                     onChange={e => onDraftChange?.(e.target.value)}
                     onCompositionStart={() => { isComposingRef.current = true; }}
                     onCompositionEnd={() => { isComposingRef.current = false; }}
                     onKeyDown={handleComposerKeyDown}
-                    disabled={!usable || effectiveIsReplying}
                   />
                   <button
                     type="button"
                     className={`companion-dock-btn companion-dock-btn--mic mr-2 ${isComposerMicRecording ? 'is-recording' : ''}`}
                     onClick={handleToggleComposerMic}
+                    disabled={isStreaming || callPhase !== 'idle'}
                     title={isComposerMicRecording ? '点击结束语音识别' : '麦克风语音输入'}
                     aria-label="麦克风语音输入"
                   >
@@ -2077,7 +1827,7 @@ function CompanionSession({
                   <button
                     type="submit"
                     className={`companion-desktop-send-btn ${messageText.trim() && !effectiveIsReplying ? 'is-ready' : ''}`}
-                    disabled={!messageText.trim() || !usable || effectiveIsReplying}
+                    disabled={!messageText.trim() || !usable || effectiveIsReplying || callPhase !== 'idle'}
                     title="发送消息 (Enter)"
                     aria-label="发送消息"
                   >
@@ -2213,7 +1963,7 @@ function CompanionSession({
         {isDev && !panelCollapsed && (
           <div
             className="companion-drawer-backdrop"
-            onClick={() => setPanelCollapsed(true)}
+            onClick={() => setActivePanel(null)}
             aria-hidden="true"
           />
         )}
@@ -2236,7 +1986,7 @@ function CompanionSession({
             <button
               type="button"
               className="companion-drawer-close"
-              onClick={() => setPanelCollapsed(true)}
+              onClick={() => setActivePanel(null)}
               aria-label="关闭调节面板"
               title="关闭调节面板"
             >
@@ -2367,8 +2117,11 @@ function CompanionSession({
 
         {/* ==================== 伴侣偏好设置弹窗 (Companion Preferences & Storage Modal) ==================== */}
         {settingsOpen && (
-          <div className="companion-char-picker-backdrop companion-settings-backdrop" onClick={() => setSettingsOpen(false)}>
-            <div className="companion-settings-card" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="companion-settings-title">
+          <dialog ref={dialogRef} className="companion-modal companion-char-picker-backdrop companion-settings-backdrop"
+            aria-labelledby="companion-settings-title"
+            onCancel={e => { e.preventDefault(); setActivePanel(null); }}
+            onClick={e => { if (e.target === e.currentTarget) setActivePanel(null); }}>
+            <div className="companion-settings-card" onClick={e => e.stopPropagation()}>
               <div className="companion-settings-header">
                 <div className="companion-settings-title-group">
                   <span className="companion-settings-icon-badge"><Settings size={18} /></span>
@@ -2380,7 +2133,7 @@ function CompanionSession({
                 <button
                   type="button"
                   className="companion-char-picker-close"
-                  onClick={() => setSettingsOpen(false)}
+                  onClick={() => setActivePanel(null)}
                   aria-label="关闭设置"
                 >
                   <X size={16} />
@@ -2467,7 +2220,7 @@ function CompanionSession({
                   <Link
                     href="/settings"
                     className="companion-settings-footer-link"
-                    onClick={() => setSettingsOpen(false)}
+                    onClick={() => setActivePanel(null)}
                   >
                     <div className="companion-settings-footer-info">
                       <strong>系统大模型与 API 配置</strong>
@@ -2480,16 +2233,16 @@ function CompanionSession({
                 </div>
               </div>
             </div>
-          </div>
+          </dialog>
         )}
 
         {/* 4. 换装衣橱弹窗 (Wardrobe Modal) */}
         {wardrobeOpen && character.skins && character.skins.length > 0 && (
-          <div
-            className="companion-settings-modal-backdrop companion-settings-backdrop"
-            onClick={() => setWardrobeOpen(false)}
-            role="dialog"
-            aria-modal="true"
+          <dialog
+            ref={dialogRef}
+            className="companion-modal companion-settings-modal-backdrop companion-settings-backdrop"
+            onCancel={e => { e.preventDefault(); setActivePanel(null); }}
+            onClick={e => { if (e.target === e.currentTarget) setActivePanel(null); }}
             aria-labelledby="companion-wardrobe-modal-title"
           >
             <div className="companion-wardrobe-card" onClick={(e) => e.stopPropagation()}>
@@ -2510,7 +2263,7 @@ function CompanionSession({
                 <button
                   type="button"
                   className="companion-settings-close-btn"
-                  onClick={() => setWardrobeOpen(false)}
+                  onClick={() => setActivePanel(null)}
                   aria-label="关闭换装衣橱"
                 >
                   <X size={18} />
@@ -2550,7 +2303,7 @@ function CompanionSession({
                 })}
               </div>
             </div>
-          </div>
+          </dialog>
         )}
       </div>
     </main>

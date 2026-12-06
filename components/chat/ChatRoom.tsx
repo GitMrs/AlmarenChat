@@ -151,6 +151,7 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [contextMessageLimit, setContextMessageLimit] = useState(DEFAULT_CONTEXT_MESSAGE_LIMIT);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
   const [viewportOffsetTop, setViewportOffsetTop] = useState(0);
   const [pendingAttachment, setPendingAttachment] = useState<MessageAttachment | null>(null);
@@ -239,6 +240,8 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
       const viewport = window.visualViewport;
       const nextHeight = Math.floor(viewport?.height || window.innerHeight);
       const nextOffsetTop = Math.floor(viewport?.offsetTop || 0);
+      const editing = document.activeElement?.matches('input, textarea, [contenteditable="true"]');
+      setKeyboardOpen(Boolean(editing && window.innerHeight - nextHeight > 60));
       setViewportHeight((current) => (Math.abs((current || 0) - nextHeight) > 1 ? nextHeight : current));
       setViewportOffsetTop((current) => (Math.abs(current - nextOffsetTop) > 1 ? nextOffsetTop : current));
     };
@@ -247,11 +250,15 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
     window.visualViewport?.addEventListener('resize', updateViewportHeight);
     window.visualViewport?.addEventListener('scroll', updateViewportHeight);
     window.addEventListener('resize', updateViewportHeight);
+    window.addEventListener('focusin', updateViewportHeight);
+    window.addEventListener('focusout', updateViewportHeight);
 
     return () => {
       window.visualViewport?.removeEventListener('resize', updateViewportHeight);
       window.visualViewport?.removeEventListener('scroll', updateViewportHeight);
       window.removeEventListener('resize', updateViewportHeight);
+      window.removeEventListener('focusin', updateViewportHeight);
+      window.removeEventListener('focusout', updateViewportHeight);
     };
   }, []);
 
@@ -665,8 +672,9 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
     createdAt: msg.createdAt,
   });
 
-  const syncConversationMessages = async (id: string, localPendingMessages: ChatMessage[] = []) => {
+  const syncConversationMessages = async (id: string, localPendingMessages: ChatMessage[] = [], shouldApply = () => true) => {
     const { messages: latestMessages, hasMore } = await conversationsApi.getMessages(id, { limit: MESSAGE_PAGE_SIZE });
+    if (!shouldApply()) return;
     setHasMoreMessages(Boolean(hasMore));
     const serverMessages = latestMessages.filter((message: any) => !(message.role === 'assistant' && !String(message.content || '').trim() && !getMessageReasoning(message.attachments))).map(toChatMessage);
     const serverMessageKeys = new Set(
@@ -846,9 +854,12 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
     setStreamingReasoning('');
     setWebStatus('');
 
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const isCurrentRequest = () => !controller.signal.aborted && abortRef.current === controller && requestChat === activeChatRef.current;
     let fullReasoning = '';
     const onReasoning = (text: string) => {
-      if (abortRef.current?.signal.aborted) return;
+      if (!isCurrentRequest()) return;
       fullReasoning += text;
       setStreamingReasoning(fullReasoning);
     };
@@ -858,9 +869,6 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
         role: message.role,
         content: message.content,
       }));
-
-      const controller = new AbortController();
-      abortRef.current = controller;
 
       const agentSnapshot = displayAgent
         ? {
@@ -899,12 +907,13 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
           skipPersistUserMessage: options.reuseLastUserMessage,
           signal: controller.signal,
         });
+        if (!isCurrentRequest()) return false;
         const assistantMessage = toChatMessage(generated.message);
         const messagesWithAssistant = [...messagesRef.current, assistantMessage];
         messagesRef.current = messagesWithAssistant;
         setMessages(messagesWithAssistant);
         setStreamingContent('');
-        await syncConversationMessages(localConversationId, messagesWithAssistant);
+        await syncConversationMessages(localConversationId, messagesWithAssistant, isCurrentRequest);
         return;
       }
 
@@ -1024,7 +1033,7 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
           attachments: outgoingAttachments,
           contextMessageLimit,
           skipPersistUserMessage: options.reuseLastUserMessage,
-          onStatus: setWebStatus,
+          onStatus: (status) => { if (isCurrentRequest()) setWebStatus(status); },
           knowledgeEnabled: true,
           companionMode: isCompanionSend,
           onCompanionCue: (emotion) => { replyEmotion = emotion; },
@@ -1041,6 +1050,7 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
         });
       }
 
+      if (!isCurrentRequest()) return false;
       if (result.conversationId && !conversationId) {
         setConversationId(result.conversationId);
       }
@@ -1050,17 +1060,26 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
       const replyParser = usesBrowserModel && isCompanionSend ? createCompanionReplyParser() : null;
       let fullContent = '';
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const chunk = decoder.decode(value, { stream: true });
-        fullContent += replyParser ? replyParser.push(chunk) : chunk;
-        setStreamingContent(fullContent);
+      const cancelReader = () => { void reader.cancel().catch(() => {}); };
+      controller.signal.addEventListener('abort', cancelReader, { once: true });
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (!isCurrentRequest()) return false;
+          if (done) break;
+          const chunk = decoder.decode(value, { stream: true });
+          fullContent += replyParser ? replyParser.push(chunk) : chunk;
+          setStreamingContent(fullContent);
+        }
+      } finally {
+        controller.signal.removeEventListener('abort', cancelReader);
+        reader.releaseLock();
       }
+      if (!isCurrentRequest()) return false;
       const tail = decoder.decode();
       fullContent += replyParser ? replyParser.push(tail) + replyParser.finish() : tail;
       if (replyParser) replyEmotion = replyParser.emotion;
+      if (isCompanionSend && !fullContent.trim()) return false;
 
       const assistantMessage: ChatMessage = {
         id: `assistant-${Date.now()}`,
@@ -1083,13 +1102,14 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
         if (isCompanionSend && activeViewRef.current === 'companion' && requestChat === activeChatRef.current && replyRequest === replyRequestRef.current && !controller.signal.aborted && fullContent.trim()) {
           setCompanionReply({ id: assistantMessage.id, content: fullContent, emotion: replyEmotion });
         }
-        await syncConversationMessages(result.conversationId, messagesWithAssistant);
+        await syncConversationMessages(result.conversationId, messagesWithAssistant, isCurrentRequest);
         if (fullContent && content) {
           extractAgentMemorySuggestions(content, fullContent, result.conversationId).catch(() => {});
         }
       }
+      return true;
     } catch (error: any) {
-      if (error.name !== 'AbortError') {
+      if (isCurrentRequest() && error.name !== 'AbortError') {
         console.error('Chat error:', error);
         const errorContent = error.message || '抱歉，刚才生成失败了。你可以稍后再试，或换一种问法。';
         setMessages((prev) => [
@@ -1103,32 +1123,39 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
           },
         ]);
       }
+      return false;
     } finally {
-      setIsStreaming(false);
-      setStreamingReasoning('');
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setIsStreaming(false);
+        setStreamingReasoning('');
+      }
     }
   };
 
   const handleStop = () => {
+    replyRequestRef.current++;
     abortRef.current?.abort();
+    abortRef.current = null;
+    setCompanionReply(null);
     setIsStreaming(false);
     if (streamingContent || streamingReasoning) {
       if (modelSource === 'OLLAMA' && conversationId) {
         conversationsApi.sendMessage(conversationId, streamingContent, { role: 'assistant', reasoning: streamingReasoning }).catch(() => {});
       }
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `assistant-${Date.now()}`,
-          role: 'assistant',
-          content: streamingContent,
-          reasoning: streamingReasoning,
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-      setStreamingContent('');
-      setStreamingReasoning('');
+      const partial: ChatMessage = {
+        id: `assistant-${Date.now()}`,
+        role: 'assistant',
+        content: streamingContent,
+        reasoning: streamingReasoning,
+        createdAt: new Date().toISOString(),
+      };
+      messagesRef.current = [...messagesRef.current, partial];
+      setMessages(messagesRef.current);
     }
+    setStreamingContent('');
+    setStreamingReasoning('');
+    setWebStatus('');
   };
 
   const handleRegenerate = async () => {
@@ -1365,13 +1392,15 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
           )}
           <CompanionPreview
             characterId={companionCharacterId}
+            keyboardOpen={keyboardOpen}
             embedded
             onBackToChat={toggleCompanionView}
             onCompanionSkinChange={(skin: CompanionSkin) => setCompanionSkinPrompt(skin.interaction?.promptHint || '')}
             externalMessages={messages}
             onSendMessage={async (text) => {
-              await handleSend(text);
+              return await handleSend(text);
             }}
+            onCancelReply={handleStop}
             isStreaming={isStreaming}
             streamingContent={streamingContent}
             streamingReasoning={streamingReasoning}

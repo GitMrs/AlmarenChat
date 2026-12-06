@@ -79,6 +79,8 @@ export class CallSoundManager {
  */
 export interface VoiceRecognitionOptions {
   lang?: string;
+  continuous?: boolean;
+  onStart?: () => void;
   onInterimResult?: (transcript: string) => void;
   onFinalResult?: (transcript: string) => void;
   onError?: (error: any) => void;
@@ -87,104 +89,74 @@ export interface VoiceRecognitionOptions {
 
 export class VoiceRecognitionManager {
   private recognition: any = null;
-  private isListening = false;
-  private shouldKeepListening = false;
   private options: VoiceRecognitionOptions;
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(options: VoiceRecognitionOptions = {}) {
-    this.options = options;
-  }
+  constructor(options: VoiceRecognitionOptions = {}) { this.options = options; }
 
   static isSupported(): boolean {
-    if (typeof window === 'undefined') return false;
-    return Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+    return typeof window !== 'undefined' && Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
   }
 
   start() {
-    if (typeof window === 'undefined') return;
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      this.options.onError?.(new Error('当前浏览器不支持 Web Speech 语音识别'));
+    if (this.recognition || this.restartTimer) return;
+    const Engine = typeof window !== 'undefined' && ((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+    if (!Engine) {
+      this.options.onError?.({ error: 'unsupported' });
       return;
     }
-
-    if (this.recognition && this.isListening) return;
-
-    try {
-      this.recognition = new SpeechRecognition();
-      this.recognition.continuous = true;
-      this.recognition.interimResults = true;
-      this.recognition.lang = this.options.lang || 'zh-CN';
-
-      this.recognition.onstart = () => {
-        this.isListening = true;
-      };
-
-      this.recognition.onresult = (event: any) => {
-        let interim = '';
-        let final = '';
-
-        for (let i = event.resultIndex; i < event.results.length; ++i) {
-          const transcript = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            final += transcript;
-          } else {
-            interim += transcript;
-          }
-        }
-
-        if (interim) {
-          this.options.onInterimResult?.(interim);
-        }
-        if (final && final.trim()) {
-          this.options.onFinalResult?.(final.trim());
-        }
-      };
-
-      this.recognition.onerror = (event: any) => {
-        // 'no-speech' is normal when user is just listening
-        if (event.error !== 'no-speech') {
-          console.warn('[VoiceRecognition] Speech error:', event.error);
-          this.options.onError?.(event);
-        }
-      };
-
-      this.recognition.onend = () => {
-        this.isListening = false;
-        if (this.shouldKeepListening) {
-          try {
-            this.recognition?.start();
-          } catch {
-            // ignore restart errors
-          }
-        } else {
-          this.options.onEnd?.();
-        }
-      };
-
-      this.shouldKeepListening = true;
-      this.recognition.start();
-    } catch (e) {
-      console.warn('[VoiceRecognition] Failed to start recognition:', e);
-      this.options.onError?.(e);
+    const recognition = new Engine();
+    this.recognition = recognition;
+    const current = () => this.recognition === recognition;
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.lang = this.options.lang || 'zh-CN';
+    recognition.onstart = () => { if (current()) this.options.onStart?.(); };
+    recognition.onresult = (event: any) => {
+      if (!current()) return;
+      let interim = '', final = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) final += event.results[i][0].transcript;
+        else interim += event.results[i][0].transcript;
+      }
+      if (interim) this.options.onInterimResult?.(interim);
+      if (final.trim()) {
+        this.stop(); // Ignore late results emitted by stop/abort or an older engine.
+        this.options.onFinalResult?.(final.trim());
+        this.options.onEnd?.();
+      }
+    };
+    recognition.onerror = (event: any) => {
+      if (!current()) return;
+      if (event.error === 'no-speech') return;
+      this.stop();
+      this.options.onError?.(event);
+      this.options.onEnd?.();
+    };
+    recognition.onend = () => {
+      if (!current()) return;
+      this.recognition = null;
+      if (this.options.continuous !== false) {
+        this.restartTimer = setTimeout(() => { this.restartTimer = null; this.start(); }, 250);
+      } else this.options.onEnd?.();
+    };
+    try { recognition.start(); }
+    catch (error) {
+      this.stop();
+      this.options.onError?.(error);
+      this.options.onEnd?.();
     }
   }
 
   stop() {
-    this.shouldKeepListening = false;
-    this.isListening = false;
-    if (this.recognition) {
-      try {
-        this.recognition.stop();
-      } catch {
-        // ignore
-      }
-      this.recognition = null;
-    }
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = null;
+    const recognition = this.recognition;
+    this.recognition = null;
+    if (!recognition) return;
+    recognition.onstart = recognition.onresult = recognition.onerror = recognition.onend = null;
+    try { recognition.abort ? recognition.abort() : recognition.stop(); } catch { /* Already stopped. */ }
   }
 
-  destroy() {
-    this.stop();
-    this.recognition = null;
-  }
+  destroy() { this.stop(); }
 }
