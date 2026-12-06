@@ -1497,10 +1497,11 @@ export const user = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  models: (data: { apiBaseUrl: string; apiKey: string; agentId?: string; inheritAgentModel?: boolean }) =>
+  models: (data: { apiBaseUrl: string; apiKey: string; agentId?: string; inheritAgentModel?: boolean }, signal?: AbortSignal) =>
     request<{ models: string[] }>('/user/models', {
       method: 'POST',
       body: JSON.stringify(data),
+      signal,
     }),
 };
 
