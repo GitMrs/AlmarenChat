@@ -302,6 +302,7 @@ function AssistantLauncher({
           ? 'none'
           : 'left 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), top 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s, transform 0.2s',
       }}
+      data-assistant-launcher
       className={cn('fixed z-[65] select-none', open && 'pointer-events-none scale-90 opacity-0')}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}

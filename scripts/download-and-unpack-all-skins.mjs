@@ -8,6 +8,7 @@ const PROXY = 'http://127.0.0.1:7897';
 const REFERER = 'https://nariyume.com/app/';
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36';
 const REFRESH = process.argv.includes('--refresh');
+const SKIN_FILTER = process.argv.find(arg => arg.startsWith('--skin='))?.slice('--skin='.length);
 
 function DM(t) {
   const e = t.length, n = e >>> 2, r = new Uint8Array(e);
@@ -59,7 +60,6 @@ function fetchFile(url, destPath) {
 }
 
 function getVaultSalt() {
-  const cmd = `curl -x ${PROXY} -s -H "User-Agent: ${USER_AGENT}" -H "Referer: ${REFERER}" "https://nariyume.com/api/vault-key"`;
   const res = execFileSync('curl', [
     '-x', PROXY, '-fL', '--retry', '3', '--retry-all-errors',
     '--connect-timeout', '15', '--max-time', '30', '-sS',
@@ -182,10 +182,12 @@ async function main() {
   if (REFRESH) console.log('Refresh mode enabled: existing downloads and unpacked skin directories will be replaced.');
   console.log('--- Step 1: Getting Vault Key Salt ---');
   const salt = getVaultSalt();
-  console.log('Vault salt:', salt);
+  console.log('Model pack key loaded.');
 
-  console.log('\n--- Step 2: Downloading Backgrounds ---');
+  console.log('\n--- Step 2: Preparing Backgrounds ---');
   const backgrounds = [
+    { url: 'https://nariyume.com/testing/backgrounds/nari/afterglow-day-v003.webp', dest: 'public/companion/backgrounds/nari-afterglow-day-v003.webp' },
+    { url: 'https://nariyume.com/testing/backgrounds/yume/afterglow-day-v003.webp', dest: 'public/companion/backgrounds/yume-afterglow-day-v003.webp' },
     { url: 'https://nariyume.com/app/assets/nari_room_day.jpg?v=20261007b', dest: 'public/companion/backgrounds/nari_room_day.jpg' },
     { url: 'https://nariyume.com/app/assets/yume_room_day.jpg?v=20261007b', dest: 'public/companion/backgrounds/yume_room_day.jpg' },
     { url: 'https://nariyume.com/testing/backgrounds/nari/rose-regalia-day-v003.webp', dest: 'public/companion/backgrounds/rose-regalia-day-v003.webp' },
@@ -196,12 +198,13 @@ async function main() {
     { url: 'https://nariyume.com/testing/backgrounds/yume/streetwear-day-v003.webp', dest: 'public/companion/backgrounds/streetwear-day-v003.webp' },
     { url: 'https://nariyume.com/testing/backgrounds/yume/nocturne-day-v003.webp', dest: 'public/companion/backgrounds/nocturne-day-v003.webp' },
   ];
-  for (const bg of backgrounds) {
-    fetchFile(bg.url, bg.dest);
-  }
 
-  console.log('\n--- Step 3: Downloading Portraits and Wardrobe Cards ---');
+  console.log('\n--- Step 3: Preparing Portraits and Wardrobe Cards ---');
   const wardrobeCards = [
+    { url: 'https://nariyume.com/testing/wardrobe/cards/Nari.afterglow.base.card.cd63fe029c7a.webp', dest: 'public/companion/wardrobe/cards/Nari.afterglow.webp' },
+    { url: 'https://nariyume.com/testing/wardrobe/portraits/Nari.afterglow.base.portrait.9aa08ac173e1.webp', dest: 'public/companion/wardrobe/portraits/Nari.afterglow.webp' },
+    { url: 'https://nariyume.com/testing/wardrobe/cards/Yume.afterglow.base.card.1c95fcd4e840.webp', dest: 'public/companion/wardrobe/cards/Yume.afterglow.webp' },
+    { url: 'https://nariyume.com/testing/wardrobe/portraits/Yume.afterglow.base.portrait.db20b89080d0.webp', dest: 'public/companion/wardrobe/portraits/Yume.afterglow.webp' },
     { url: 'https://nariyume.com/testing/wardrobe/portraits/Nari.original.portrait.4b1b669d5a94.webp', dest: 'public/companion/wardrobe/portraits/Nari.original.webp' },
     { url: 'https://nariyume.com/testing/wardrobe/portraits/Nari.rose-regalia.base.portrait.838723ab3273.webp', dest: 'public/companion/wardrobe/portraits/Nari.rose-regalia.webp' },
     { url: 'https://nariyume.com/testing/wardrobe/portraits/Nari.sakura-reverie.base.portrait.b3249f73f30b.webp', dest: 'public/companion/wardrobe/portraits/Nari.sakura-reverie.webp' },
@@ -219,12 +222,29 @@ async function main() {
     { url: 'https://nariyume.com/testing/wardrobe/cards/Yume.azure-streetwear.base.card.96eec2ffac6c.webp', dest: 'public/companion/wardrobe/cards/Yume.azure-streetwear.webp' },
     { url: 'https://nariyume.com/testing/wardrobe/cards/Yume.sapphire-nocturne.base.card.97277579c1b5.webp', dest: 'public/companion/wardrobe/cards/Yume.sapphire-nocturne.webp' },
   ];
-  for (const card of wardrobeCards) {
-    fetchFile(card.url, card.dest);
-  }
 
-  console.log('\n--- Step 4: Downloading and Decrypting Model Packs ---');
+  console.log('\n--- Step 4: Selecting and Downloading Skin Assets ---');
   const skins = [
+    {
+      char: 'Nari',
+      skinId: 'afterglow',
+      label: '晚霞余韵 · 酒红礼服',
+      url: 'https://nariyume.com/testing/models/Nari.afterglow.base.hd.ea491008b05fba4a.koro',
+      outDir: 'public/companion/skins/nari/afterglow',
+      background: '/companion/backgrounds/nari-afterglow-day-v003.webp',
+      card: '/companion/wardrobe/cards/Nari.afterglow.webp',
+      portrait: '/companion/wardrobe/portraits/Nari.afterglow.webp',
+    },
+    {
+      char: 'Yume',
+      skinId: 'afterglow',
+      label: '晚霞余韵 · 藏蓝礼服',
+      url: 'https://nariyume.com/testing/models/Yume.afterglow.base.hd.65d68a2b5c89545a.koro',
+      outDir: 'public/companion/skins/yume/afterglow',
+      background: '/companion/backgrounds/yume-afterglow-day-v003.webp',
+      card: '/companion/wardrobe/cards/Yume.afterglow.webp',
+      portrait: '/companion/wardrobe/portraits/Yume.afterglow.webp',
+    },
     {
       char: 'Nari',
       skinId: 'sakura-streetwear',
@@ -307,12 +327,19 @@ async function main() {
     },
   ];
 
+  const selectedSkins = skins.filter(skin => !SKIN_FILTER || skin.skinId === SKIN_FILTER);
+  if (!selectedSkins.length) throw new Error(`Unknown skin: ${SKIN_FILTER}`);
+  const selectedAssets = new Set(selectedSkins.flatMap(skin => [skin.background, skin.card, skin.portrait]));
+  for (const asset of [...backgrounds, ...wardrobeCards]) {
+    if (!SKIN_FILTER || selectedAssets.has(asset.dest.replace(/^public/, ''))) fetchFile(asset.url, asset.dest);
+  }
+
   const tmpDir = '/tmp/nariyume-packs';
   fs.mkdirSync(tmpDir, { recursive: true });
 
   const skinCatalog = [];
 
-  for (const s of skins) {
+  for (const s of selectedSkins) {
     // The content hash in the filename prevents reusing a stale cached pack.
     const tmpPack = path.join(tmpDir, path.basename(new URL(s.url).pathname));
     fetchFile(s.url, tmpPack);
@@ -344,7 +371,10 @@ async function main() {
     });
   }
 
-  fs.writeFileSync('lib/companion/skins-manifest.json', JSON.stringify(skinCatalog, null, 2));
+  const manifestPath = 'lib/companion/skins-manifest.json';
+  const previous = SKIN_FILTER && fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : [];
+  const retained = previous.filter(item => !skinCatalog.some(skin => skin.characterId === item.characterId && skin.skinId === item.skinId));
+  fs.writeFileSync(manifestPath, JSON.stringify([...retained, ...skinCatalog], null, 2));
   console.log('\nSaved skins catalog to lib/companion/skins-manifest.json!');
   console.log('ALL SKINS AND ASSETS SUCCESSFULLY DOWNLOADED AND UNPACKED!');
 }
