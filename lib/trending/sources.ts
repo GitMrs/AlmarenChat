@@ -13,7 +13,7 @@ export const TRENDING_CATEGORIES: { id: TrendingCategory | 'all'; name: string; 
 ];
 
 export const TRENDING_SOURCES: TrendingSourceConfig[] = [
-  // 1. 全民热议 (7 个)
+  // 1. 全民热议 (6 个)
   {
     id: 'zhihu',
     name: '知乎热榜',
@@ -23,17 +23,6 @@ export const TRENDING_SOURCES: TrendingSourceConfig[] = [
     url: 'https://api.zhihu.com/topstory/hot-lists/total?limit=50',
     type: 'zhihu',
     description: '知乎全站实时热点问答，适合深度思考与多视角辩论',
-    enabled: true,
-  },
-  {
-    id: 'weibo',
-    name: '微博热搜',
-    category: 'hot',
-    categoryName: '全民热议',
-    icon: '🔥',
-    url: 'https://api.98dou.cn/api/hotlist?type=weibo',
-    type: 'weibo',
-    description: '文娱、突发新闻与大众舆情，适合吃瓜吐槽与生活破冰',
     enabled: true,
   },
   {

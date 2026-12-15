@@ -762,7 +762,7 @@ export default function AgentDetailsPanel({
                   <span>📰 全网热点精选</span>
                 </div>
                 <div className="mt-1 text-[11px] font-medium text-slate-500 leading-4">
-                  走内部聚合热搜（知乎/微博/少数派/读书等），极速轻量
+                  走内部聚合热搜（知乎/少数派/读书等），极速轻量
                 </div>
               </button>
 
