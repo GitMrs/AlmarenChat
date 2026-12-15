@@ -290,7 +290,11 @@ export default function LoginPage() {
 
       localStorage.setItem('token', result.token);
       window.dispatchEvent(new Event('almaren-auth-change'));
-      router.push(!isRegister && result.user.isAdmin ? '/admin' : '/me');
+      if (new URLSearchParams(window.location.search).get('redirect') === '/trending') {
+        router.replace('/trending');
+      } else {
+        router.push(!isRegister && result.user.isAdmin ? '/admin' : '/me');
+      }
     } catch (err: any) {
       setError(err.message || '操作失败，请稍后再试。');
     } finally {

@@ -30,7 +30,7 @@ import { currentTimeContext } from '@/lib/agents/memory/current-time-context.mjs
 import { dispatchContextCandidates, planContextSources } from '@/lib/memory/context-dispatcher.mjs';
 import type { CompanionReply } from '@/lib/companion/reply';
 import type { AgentDailyStudyRecord, AgentStudyItem } from '@/lib/agent-study/types';
-import { agentMemories, generateConversationImage, streamChat, conversations as conversationsApi, agents as agentsApi, user as userApi, uploads } from '@/lib/client/api';
+import { agentMemories, generateConversationImage, streamChat, conversations as conversationsApi, agents as agentsApi, user as userApi, uploads, trending } from '@/lib/client/api';
 import {
   DEFAULT_BROWSER_MODEL_CONFIG,
   readBrowserModelConfigForScope,
@@ -180,9 +180,8 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
   }, [conversationAgent?.category, conversationAgent?.description, agent?.category, agent?.description]);
 
   useEffect(() => {
-    if (!agent && !conversationAgent) return;
-    fetch(`/api/trending?category=${agentCategoryKey}&limit=3`)
-      .then((r) => r.json())
+    if (!isLoggedIn || (!agent && !conversationAgent)) return;
+    trending.query(`category=${agentCategoryKey}&limit=3`)
       .then((res) => {
         if (res.success && Array.isArray(res.data)) {
           const list: { id: string; source: string; sourceName: string; title: string; heat?: string }[] = [];
@@ -205,7 +204,7 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
         }
       })
       .catch(() => {});
-  }, [agentCategoryKey, agent?.id, conversationAgent?.id]);
+  }, [isLoggedIn, agentCategoryKey, agent?.id, conversationAgent?.id]);
   const [browserModelConfig, setBrowserModelConfig] = useState<BrowserModelConfig>({ ...DEFAULT_BROWSER_MODEL_CONFIG });
   const [modelSource, setModelSource] = useState<BrowserModelSource>('ONLINE');
   const [hasMoreMessages, setHasMoreMessages] = useState(false);

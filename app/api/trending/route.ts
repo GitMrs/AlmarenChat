@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { getUserIdFromRequest } from '@/app/api/_lib/auth';
 import {
   getAvailableSources,
   getSourcesByCategory,
@@ -9,6 +10,9 @@ import {
 import type { TrendingCategory } from '@/lib/trending/types';
 
 export async function GET(request: Request) {
+  if (!getUserIdFromRequest(request)) {
+    return NextResponse.json({ success: false, error: '请先登录' }, { status: 401 });
+  }
   try {
     const { searchParams } = new URL(request.url);
     const sourceParam = searchParams.get('source');

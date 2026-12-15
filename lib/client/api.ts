@@ -1,4 +1,8 @@
 import { decodeChatBody } from '../chat/chat-stream.mjs';
+import type { TrendingSnapshot, TrendingSourceConfig } from '../trending/types';
+import type { DateArchiveOption } from '../trending/storage';
+import type { SummaryResult } from '../trending/summary-service';
+import type { FavoriteInput, TrendingFavoriteItem } from '../trending/favorites';
 import type { SpaceFile } from '@/types';
 import type { EvaluatedEvent } from '../workspace/crypto/event-temporal';
 import type { AgentModelFields, AgentModelSettingsResponse, AgentMemoryItem, AgentExperience, ChatContextStats } from '@/types';
@@ -141,6 +145,26 @@ export const auth = {
       body: JSON.stringify(data),
     }),
   me: () => request<{ user: any }>('/auth/me'),
+};
+
+export const trending = {
+  sources: () => request<{
+    success: boolean;
+    categories: { id: string; name: string; icon: string }[];
+    sources: TrendingSourceConfig[];
+  }>('/trending?source=sources'),
+  query: (params: string) => request<{
+    success: boolean;
+    data: TrendingSnapshot[];
+    availableDates: DateArchiveOption[];
+  }>(`/trending?${params}`),
+  summary: (params: string) => request<SummaryResult>(`/trending/summary?${params}`),
+  favorites: () => request<{ favorites: TrendingFavoriteItem[]; favoriteKeys: string[] }>('/trending/favorites'),
+  addFavorite: (item: FavoriteInput) => request<{ favorite: TrendingFavoriteItem }>('/trending/favorites', {
+    method: 'POST', body: JSON.stringify(item),
+  }),
+  removeFavorite: (source: string, itemId: string) =>
+    request(`/trending/favorites?${new URLSearchParams({ source, itemId })}`, { method: 'DELETE' }),
 };
 
 export const agentMemories = {
