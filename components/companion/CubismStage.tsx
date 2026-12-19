@@ -79,6 +79,25 @@ export const CubismStage = forwardRef<StageHandle, StageProps>(function CubismSt
         model.internalModel.coreModel.setParameterValueById(id, value);
       } catch {}
     },
+    hitTest(clientX, clientY) {
+      const model = modelRef.current;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const rig = model?.internalModel;
+      // Named tap areas omit hair and clothing. Treat every visible drawable as occupied.
+      if (!rect?.width || !rect.height || !rig) return 'body';
+      const point = { x: clientX - rect.left, y: clientY - rect.top };
+      model.toModelPosition(point, point);
+      const count = rig.coreModel.getDrawableCount?.() ?? rig.drawDataCount;
+      if (!count) return 'body';
+      const bounds = {};
+      for (let i = 0; i < count; i++) {
+        if (rig.coreModel.getDrawableOpacity?.(i) <= 0.05) continue;
+        const box = rig.getDrawableBounds(i, bounds);
+        if (point.x >= box.x && point.x <= box.x + box.width &&
+          point.y >= box.y && point.y <= box.y + box.height) return 'body';
+      }
+      return null;
+    },
     getParameter(id: string): number | undefined {
       const model = modelRef.current;
       if (!model) return undefined;

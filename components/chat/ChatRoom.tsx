@@ -1318,6 +1318,7 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
 
   return (
     <div
+      data-companion-room={viewMode === 'companion' && companionCharacterId ? 'true' : undefined}
       className="fixed inset-0 flex flex-col overflow-hidden bg-[#fbfaf7] text-slate-950 lg:flex-row"
       style={{
         height: viewportHeight ? `${viewportHeight}px` : '100dvh',
@@ -1384,7 +1385,7 @@ export default function ChatRoom({ agentId: routeAgentId, conversationId: routeC
       {viewMode === 'companion' && companionCharacterId ? (
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {(pendingAttachment || pendingLargeTextMeta || uploadingImage) && (
-            <div className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-900" role="status">
+            <div className="companion-pending-attachment shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-900" role="status">
               文字模式中的待发送附件或长文本已保留。
               <button type="button" className="ml-2 underline" onClick={toggleCompanionView}>返回处理</button>
             </div>

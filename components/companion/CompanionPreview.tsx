@@ -150,6 +150,9 @@ function CompanionSession({
   const [motionId, setMotionId] = useState(() => getInitialMotion(character.id));
   const [expressionId, setExpressionId] = useState('');
   const [showStickers, setShowStickers] = useState(false);
+  const [immersive, setImmersive] = useState(false);
+  const blankPress = useRef<{ id: number; x: number; y: number; time: number } | null>(null);
+  const previousBlank = useRef<{ x: number; y: number; time: number } | null>(null);
 
   const activeMessages = useMemo(() => {
     const base: CompanionDisplayMessage[] = (externalMessages || [])
@@ -331,6 +334,28 @@ function CompanionSession({
   });
   const callPhase = call.phase;
   const isCallCollapsed = call.collapsed;
+  const canHideControls = usable && callPhase === 'idle' && !activePanel && !keyboardOpen && !isComposerMicRecording;
+  useEffect(() => {
+    if (!canHideControls) {
+      blankPress.current = previousBlank.current = null;
+      setImmersive(false);
+    }
+  }, [canHideControls]);
+
+  useEffect(() => {
+    if (!immersive) return;
+    const desktop = window.matchMedia?.('(min-width: 1024px)');
+    const restore = () => setImmersive(false);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') restore();
+    };
+    desktop?.addEventListener?.('change', restore);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      desktop?.removeEventListener?.('change', restore);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [immersive]);
   useEffect(() => () => composerVoiceRecRef.current?.destroy(), []);
   useEffect(() => {
     if (call.speaking) stage.current?.speak(60000);
@@ -683,18 +708,33 @@ function CompanionSession({
   };
 
   const handleScenePointerDown = (e: React.PointerEvent) => {
-    if (!usable || dragStartRef.current || e.isPrimary === false || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    blankPress.current = null;
+    if (!usable || dragStartRef.current || e.isPrimary === false || e.button > 0) {
+      previousBlank.current = null;
+      return;
+    }
     const target = e.target as HTMLCanvasElement | null;
     if (showStickers && (target === e.currentTarget || target?.matches?.('canvas.companion-canvas, .companion-scene-backdrop'))) {
       setShowStickers(false);
     }
-    if (!target?.matches?.('canvas.companion-canvas')) return;
+    if (!target?.matches?.('canvas.companion-canvas')) {
+      previousBlank.current = null;
+      return;
+    }
     contactRef.current = sceneGestures ? stage.current?.contact?.(e.clientX, e.clientY) ?? null : null;
     const region = sceneGestures && stage.current?.contact
       ? contactRef.current?.region ?? null
       : stage.current?.hitTest ? stage.current.hitTest(e.clientX, e.clientY) : 'body';
     pointerHitRef.current = region !== null;
-    if (['nari', 'yume'].includes(character.id) && !region) return;
+    if (!region && window.matchMedia?.('(max-width: 1023px)').matches) {
+      if (canHideControls) {
+        blankPress.current = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
+        try { target.setPointerCapture(e.pointerId); } catch { /* capture is optional */ }
+      }
+      return;
+    }
+    previousBlank.current = null;
+    if (sceneGestures && !region) return;
     try {
       target.setPointerCapture(e.pointerId);
     } catch {
@@ -725,6 +765,13 @@ function CompanionSession({
   };
 
   const handleScenePointerMove = (e: React.PointerEvent) => {
+    const blank = blankPress.current;
+    if (blank && blank.id === e.pointerId) {
+      if (Math.hypot(e.clientX - blank.x, e.clientY - blank.y) > 10) {
+        blankPress.current = previousBlank.current = null;
+      }
+      return;
+    }
     if (!dragStartRef.current) {
       if (sceneGestures && usable && e.isPrimary && e.pointerType !== 'touch' && !e.buttons) {
         stage.current?.follow?.(e.clientX, e.clientY, 4500);
@@ -768,6 +815,23 @@ function CompanionSession({
   };
 
   const handleScenePointerUp = (e?: React.PointerEvent) => {
+    const blank = blankPress.current;
+    if (blank && e?.pointerId === blank.id) {
+      blankPress.current = null;
+      const last = previousBlank.current;
+      previousBlank.current = null;
+      if (e.type !== 'pointerup' || !canHideControls || e.timeStamp - blank.time > 300 ||
+        Math.hypot(e.clientX - blank.x, e.clientY - blank.y) > 10 ||
+        stage.current?.hitTest?.(e.clientX, e.clientY)) return;
+      if (last && e.timeStamp - last.time <= 360 && Math.hypot(last.x - blank.x, last.y - blank.y) <= 32) {
+        inputRef.current?.blur();
+        setShowStickers(false);
+        setImmersive(value => !value);
+      } else {
+        previousBlank.current = { x: blank.x, y: blank.y, time: e.timeStamp };
+      }
+      return;
+    }
     if (!dragStartRef.current || (e && dragStartRef.current.pointerId !== e.pointerId)) return;
     const now = Date.now();
     const wasDragging = isDraggingGazeRef.current;
@@ -818,6 +882,7 @@ function CompanionSession({
 
   useEffect(() => {
     const cancelDrag = () => {
+      blankPress.current = previousBlank.current = null;
       stage.current?.follow?.(0, 0, 0);
       dragStartRef.current = null;
       lastDragParticleRef.current = null;
@@ -1171,6 +1236,11 @@ function CompanionSession({
       || target === e.currentTarget
       || Boolean(target.closest?.('.companion-scene-backdrop'));
     if (!usable || (!isCanvasTarget && !isSceneBackground)) return;
+    if (isSceneBackground && window.matchMedia?.('(max-width: 1023px)').matches) {
+      pointerHitRef.current = null;
+      pressVisualRef.current = false;
+      return;
+    }
     if (sceneGestures) {
       if (isSceneBackground) return;
       // Retain the original contact even when recoil moved the mesh before click.
@@ -1383,6 +1453,7 @@ function CompanionSession({
     <main
       className="companion-page companion-page--embedded"
       data-character={character.id}
+      data-immersive={immersive}
       data-call-phase={callPhase}
       data-call-expanded={callPhase === 'dialing' || callPhase === 'answering' || (callPhase === 'connected' && !isCallCollapsed)}
     >
@@ -1401,6 +1472,11 @@ function CompanionSession({
           onLostPointerCapture={handleScenePointerUp}
           onClick={handleCharacterTap}
         >
+          {immersive && (
+            <button type="button" className="companion-restore" onClick={() => setImmersive(false)}>
+              退出纯陪伴模式
+            </button>
+          )}
           {/* 实景场景背景图：优先使用当前所选皮肤的专属背景壁纸 */}
           {activeSkin?.background ? (
             <div
@@ -2254,6 +2330,7 @@ function CompanionSession({
                   <div className="companion-settings-group-header">
                     <h5 className="companion-settings-group-title">显示与镜头</h5>
                   </div>
+                  <p className="companion-immersive-hint">双击角色旁的空白处进入纯陪伴模式，再次双击空白处恢复操作栏。</p>
                   <div className="companion-setting-row companion-setting-row--stacked">
                     <div className="companion-setting-info">
                       <span className="companion-setting-label">角色构图</span>

@@ -1461,8 +1461,8 @@ export default function AgentDetailsPanel({
         </div>
       </aside>
 
-      <header className="flex shrink-0 items-center gap-3 border-b border-black/[0.06] bg-white/86 px-4 py-3 backdrop-blur lg:hidden">
-        <button onClick={onBack} className="rounded-full p-2 hover:bg-slate-100">
+      <header className="agent-mobile-header flex shrink-0 items-center gap-3 border-b border-black/[0.06] bg-white/86 px-4 py-3 backdrop-blur lg:hidden">
+        <button onClick={onBack} aria-label="返回" className="rounded-full p-2 hover:bg-slate-100">
           <ArrowLeft size={20} />
         </button>
         <Avatar src={displayAgent.avatar} alt={displayAgent.name} size="sm" />
@@ -1478,7 +1478,7 @@ export default function AgentDetailsPanel({
               className="inline-flex items-center gap-1 rounded-full border border-rose-300/80 bg-rose-50/90 px-2.5 py-1.5 text-xs font-black text-rose-800 shadow-2xs active:scale-95 cursor-pointer"
               title={viewMode === 'companion' ? '切换为文字模式' : '切换至陪伴模式'}
             >
-              <span>{viewMode === 'companion' ? '💬 对话' : '🌸 陪伴'}</span>
+              <span>{viewMode === 'companion' ? '对话' : '🌸 陪伴'}</span>
             </button>
           )}
           {memoryEnabled && <button
