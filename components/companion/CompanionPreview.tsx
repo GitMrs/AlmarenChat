@@ -18,7 +18,7 @@ import { primeChatAudio } from '@/lib/companion/chat-audio';
 import { tts } from '@/lib/client/api';
 import { cleanMarkdownForTTS } from '@/lib/tts/markdown-cleaner';
 import MessageReasoning from '@/components/chat/MessageReasoning';
-import { pickIdle, startsDrag, touchMood, TOUCH_DRAG_SLOP, TOUCH_HOLD_MS, TOUCH_VOICE_GAP_MS, TOUCH_COMBO_MS } from '@/lib/companion/touch-feedback.mjs';
+import { pickIdle, startStroke, trackStroke, startsDrag, touchMood, TOUCH_DRAG_SLOP, TOUCH_HOLD_MS, TOUCH_VOICE_GAP_MS, TOUCH_COMBO_MS } from '@/lib/companion/touch-feedback.mjs';
 
 interface CompanionDisplayMessage {
   id: string;
@@ -440,7 +440,7 @@ function CompanionSession({
   const lastReplyIdRef = useRef(reply?.id);
   const voiceEnabledRef = useRef(voiceEnabled);
   const preparedTapVoicesRef = useRef(new Map<'tap' | 'rapid', { line: VoiceLine; audio: HTMLAudioElement }>());
-  const dragStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number; pointerId: number; stroke: ReturnType<typeof startStroke> } | null>(null);
   const lastDragParticleRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const isDraggingGazeRef = useRef(false);
   const lastDragEndRef = useRef(0);
@@ -685,6 +685,9 @@ function CompanionSession({
   const handleScenePointerDown = (e: React.PointerEvent) => {
     if (!usable || dragStartRef.current || e.isPrimary === false || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const target = e.target as HTMLCanvasElement | null;
+    if (showStickers && (target === e.currentTarget || target?.matches?.('canvas.companion-canvas, .companion-scene-backdrop'))) {
+      setShowStickers(false);
+    }
     if (!target?.matches?.('canvas.companion-canvas')) return;
     contactRef.current = sceneGestures ? stage.current?.contact?.(e.clientX, e.clientY) ?? null : null;
     const region = sceneGestures && stage.current?.contact
@@ -697,7 +700,10 @@ function CompanionSession({
     } catch {
       // 容错处理
     }
-    dragStartRef.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+    dragStartRef.current = {
+      x: e.clientX, y: e.clientY, pointerId: e.pointerId,
+      stroke: startStroke(contactRef.current, e.clientX, e.clientY, Date.now()),
+    };
     pointerLocationRef.current = { x: e.clientX, y: e.clientY };
     lastDragParticleRef.current = null;
     dragStartTimeRef.current = Date.now();
@@ -738,8 +744,15 @@ function CompanionSession({
       holdTimerRef.current = null;
       setPressPoint(null);
     }
-    if (sceneGestures) stage.current?.follow?.(e.clientX, e.clientY, Infinity,
-      e.clientX - dragStartRef.current.x, e.clientY - dragStartRef.current.y);
+    if (sceneGestures) {
+      const start = dragStartRef.current;
+      const pet = trackStroke(start.stroke, e.clientX, e.clientY, now);
+      if (pet !== null) {
+        stage.current?.follow?.(e.clientX, e.clientY, Infinity, undefined, undefined, pet);
+      } else {
+        stage.current?.follow?.(e.clientX, e.clientY, Infinity, e.clientX - start.x, e.clientY - start.y);
+      }
+    }
 
     const last = lastDragParticleRef.current;
     if (last && (now - last.time < 60 || Math.hypot(e.clientX - last.x, e.clientY - last.y) < 10)) return;
@@ -758,6 +771,7 @@ function CompanionSession({
     if (!dragStartRef.current || (e && dragStartRef.current.pointerId !== e.pointerId)) return;
     const now = Date.now();
     const wasDragging = isDraggingGazeRef.current;
+    const wasPetted = dragStartRef.current.stroke?.active;
     if (sceneGestures) {
       const linger = e?.type === 'pointerup' ? (e.pointerType === 'touch' ? 1400 : 4500) : 0;
       stage.current?.follow?.(e?.clientX ?? 0, e?.clientY ?? 0, linger);
@@ -789,7 +803,7 @@ function CompanionSession({
       lastDragEndRef.current = now;
 
       const modernTouch = ['nari', 'yume'].includes(character.id);
-      if (!wasHolding && e?.type === 'pointerup' && dragDuration >= (modernTouch ? 150 : 350) && dragDist >= (modernTouch ? TOUCH_DRAG_SLOP : 30)) {
+      if (!wasPetted && !wasHolding && e?.type === 'pointerup' && dragDuration >= (modernTouch ? 150 : 350) && dragDist >= (modernTouch ? TOUCH_DRAG_SLOP : 30)) {
         // 拖拽语音保护防连刷：至少间隔 3.5 秒且当前未在播放语音
         if (now - lastDragVoiceTimeRef.current > 3500 && !isPlayingVoiceRef.current && !isStreaming
           && !chatAbortControllerRef.current && callPhase === 'idle'
@@ -1490,6 +1504,18 @@ function CompanionSession({
             >
               <Settings size={16} />
             </button>
+            {onOpenContext && (
+              <button
+                type="button"
+                className="companion-stage-chip companion-stage-chip--icon"
+                disabled={isStreaming || callPhase !== 'idle'}
+                onClick={() => { inputRef.current?.blur(); setShowStickers(false); onOpenContext(); }}
+                aria-label="查看上下文与记忆"
+                title="查看上下文与记忆"
+              >
+                <Brain size={17} />
+              </button>
+            )}
             {isDev && (
               <button
                 type="button"
@@ -1616,32 +1642,28 @@ function CompanionSession({
             )}
           </div>
 
-          {/* Quick Reactions 快捷表情/提示浮块 (点击底栏笑脸按钮展开) */}
-          {showStickers && !activePanel && (
-            <>
-              <div
-                className="companion-quick-backdrop"
-                onClick={() => setShowStickers(false)}
-                aria-hidden="true"
-              />
-              <div id="companion-quick-reactions" className="companion-quick-reactions" role="region" aria-label="快捷互动">
-                <div className="companion-quick-scroll">
-                  {behavior.quickPrompts.map(item => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    className="companion-quick-chip"
-                    onClick={() => handleQuickPrompt(item)}
-                    disabled={!usable || isStreaming || callPhase !== 'idle'}
-                  >
-                    <span className="companion-quick-emoji">{item.emoji}</span>
-                    <span>{item.label}</span>
-                  </button>
-                ))}
-                </div>
-              </div>
-            </>
-          )}
+          <div
+            id="companion-quick-reactions"
+            className="companion-quick-reactions"
+            role="region"
+            aria-label="快捷互动"
+            aria-hidden={!showStickers || !!activePanel}
+          >
+            <div className="companion-quick-scroll">
+              {behavior.quickPrompts.map(item => (
+                <button
+                  key={item.label}
+                  type="button"
+                  className="companion-quick-chip"
+                  onClick={() => handleQuickPrompt(item)}
+                  disabled={!showStickers || !!activePanel || !usable || isStreaming || callPhase !== 'idle'}
+                >
+                  <span className="companion-quick-emoji">{item.emoji}</span>
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
 
           {/* 通话全屏沉浸浮层与最小化顶部胶囊 */}
           <CallOverlay
@@ -1671,6 +1693,16 @@ function CompanionSession({
 
           <div ref={dockRef} className="companion-dockbar" role="toolbar" aria-label="伴侣快捷交互栏">
             <form className="companion-dock companion-composer" data-character={character.id} onSubmit={handleSendMessage}>
+              <button
+                type="button"
+                className={`companion-composer-tool ${isComposerMicRecording ? 'is-recording' : ''}`}
+                disabled={effectiveIsReplying || callPhase !== 'idle'}
+                aria-label={isComposerMicRecording ? '结束录音' : '麦克风语音输入'}
+                aria-pressed={isComposerMicRecording}
+                onClick={() => { inputRef.current?.blur(); setShowStickers(false); handleToggleComposerMic(); }}
+              >
+                {isComposerMicRecording ? <MicOff size={19} /> : <Mic size={19} />}
+              </button>
               <textarea
                 ref={inputRef}
                 rows={1}
@@ -1686,6 +1718,26 @@ function CompanionSession({
                 onKeyDown={handleComposerKeyDown}
               />
               <button
+                type="button"
+                className="companion-composer-tool"
+                aria-label={showStickers ? '显示聊天记录' : '快捷互动表情'}
+                aria-expanded={showStickers}
+                aria-controls="companion-quick-reactions"
+                disabled={callPhase !== 'idle'}
+                onClick={() => { inputRef.current?.blur(); setShowStickers(value => !value); }}
+              >
+                {showStickers ? <MessageCircle size={19} /> : <Smile size={19} />}
+              </button>
+              <button
+                type="button"
+                className="companion-composer-tool"
+                disabled={!usable || isStreaming || callPhase !== 'idle' || !onSendMessage || !onCancelReply}
+                onClick={call.start}
+                aria-label="和伴侣语音通话"
+              >
+                <PhoneCall size={18} />
+              </button>
+              <button
                 type="submit"
                 className={`companion-dock-btn companion-dock-btn--send ${messageText.trim() && !effectiveIsReplying ? 'is-ready' : 'is-disabled'}`}
                 disabled={!messageText.trim() || !usable || effectiveIsReplying || callPhase !== 'idle'}
@@ -1695,42 +1747,6 @@ function CompanionSession({
                 {effectiveIsReplying ? <Loader2 size={18} className="companion-spinner" /> : <SendHorizonal size={18} />}
               </button>
             </form>
-            <div className="companion-dock-actions">
-              <button
-                type="button"
-                className={`companion-dock-action ${showStickers ? 'is-active' : ''}`}
-                aria-label={showStickers ? '显示聊天记录' : '快捷互动表情'}
-                aria-expanded={showStickers}
-                aria-controls="companion-quick-reactions"
-                disabled={callPhase !== 'idle'}
-                onClick={() => { inputRef.current?.blur(); setShowStickers(value => !value); }}
-              >
-                {showStickers ? <MessageCircle size={16} /> : <Smile size={16} />}
-                <span>{showStickers ? '聊天' : '互动'}</span>
-              </button>
-              <button
-                type="button"
-                className={`companion-dock-action ${isComposerMicRecording ? 'is-recording' : ''}`}
-                disabled={effectiveIsReplying || callPhase !== 'idle'}
-                aria-label={isComposerMicRecording ? '正在听你说…' : '麦克风语音输入'}
-                onClick={handleToggleComposerMic}
-              >
-                {isComposerMicRecording ? <MicOff size={16} /> : <Mic size={16} />}
-                <span>{isComposerMicRecording ? '结束录音' : '语音'}</span>
-              </button>
-              <button type="button" className="companion-dock-action"
-                disabled={!usable || isStreaming || callPhase !== 'idle' || !onSendMessage || !onCancelReply}
-                onClick={call.start} aria-label="和伴侣语音通话">
-                <PhoneCall size={16} /><span>电话</span>
-              </button>
-              {onOpenContext && (
-                <button type="button" className="companion-dock-action" disabled={isStreaming || callPhase !== 'idle'}
-                  onClick={() => { inputRef.current?.blur(); setShowStickers(false); onOpenContext(); }}
-                  aria-label="查看上下文与记忆">
-                  <Brain size={16} /><span>记忆</span>
-                </button>
-              )}
-            </div>
           </div>
         </section>
 

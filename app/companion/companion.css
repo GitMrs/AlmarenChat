@@ -1239,7 +1239,11 @@
 }
 
 /* ==================== 灵动胶囊底栏 (Candy Dockbar - 对齐 NariYume) ==================== */
-.companion-composer {
+.companion-dock.companion-composer {
+  box-sizing: border-box;
+  padding: 1px 3px;
+  border-width: 1px;
+  gap: 0;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1258,7 +1262,7 @@
   border: 0;
   border-radius: 20px;
   background: transparent;
-  padding: 10px 12px;
+  padding: 10px 2px;
   line-height: 24px;
   font-family: inherit;
   font-size: 16px;
@@ -1267,64 +1271,33 @@
   box-shadow: none;
 }
 
-.companion-dock-actions {
-  pointer-events: auto;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 2px;
-  width: min(100%, 320px);
-  margin: 5px auto 0;
-  padding: 0 6px;
-  box-sizing: border-box;
-  border-radius: 22px;
-  background: rgba(255, 250, 246, 0.62);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-}
-
-.companion-dock-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  flex: 1;
-  min-width: 0;
-  min-height: 44px;
-  padding: 0 8px;
+.companion-composer-tool {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
   border: 0;
-  border-radius: 18px;
+  border-radius: 50%;
+  padding: 0;
+  color: #735b56;
   background: transparent;
-  color: #624e40;
-  box-shadow: none;
-  font: inherit;
-  font-size: 12px;
   cursor: pointer;
-  touch-action: manipulation;
 }
 
-.companion-dock-action.is-active {
-  background: rgba(244, 114, 182, 0.14);
-  color: #9d275d;
+.companion-composer-tool:active,
+.companion-composer-tool[aria-expanded="true"] {
+  background: rgba(127, 85, 62, 0.09);
 }
 
-.companion-page[data-character="yume"] .companion-dock-action.is-active {
-  background: rgba(56, 189, 248, 0.14);
-  color: #075985;
+.companion-composer-tool.is-recording {
+  background: #ffe1e5;
+  color: #b42342;
 }
 
-.companion-dock-action.is-recording {
-  color: #b91c1c;
-  background: rgba(239, 68, 68, 0.12);
-}
-
-.companion-dock-action:disabled {
-  opacity: 0.5;
+.companion-composer-tool:disabled,
+.companion-floating-hud button:disabled {
+  opacity: 0.48;
   cursor: default;
-}
-
-.companion-dock-action:active {
-  transform: translateY(1px);
 }
 
 .companion-composer-input::placeholder {
@@ -1412,14 +1385,6 @@
 }
 
 /* ==================== 快捷互动横条 (Quick Reactions Strip) ==================== */
-.companion-quick-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 24;
-  background: transparent;
-  cursor: pointer;
-}
-
 .companion-quick-reactions {
   position: absolute;
   bottom: 66px;
@@ -1430,18 +1395,17 @@
   pointer-events: none;
   display: flex;
   justify-content: center;
-  animation: companion-quick-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition: opacity 160ms ease, transform 160ms ease, visibility 160ms;
 }
 
-@keyframes companion-quick-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+.companion-quick-reactions[aria-hidden="true"] {
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(5px);
+}
+
+.companion-quick-reactions[aria-hidden="true"] .companion-quick-scroll {
+  pointer-events: none;
 }
 
 .companion-quick-scroll {
@@ -1471,7 +1435,7 @@
   padding: 0 11px;
   border-radius: 15px;
   border: 1px solid rgba(255, 255, 255, 0.85);
-  background: rgba(255, 253, 250, 0.9);
+  background: rgba(255, 253, 250, 0.76);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   color: #695343;
@@ -1709,7 +1673,7 @@
     width: 100%;
     box-sizing: border-box;
     padding: 0 14px;
-    bottom: calc(var(--companion-dock-height, 108px) + var(--companion-dock-bottom, max(12px, env(safe-area-inset-bottom))) + 10px);
+    bottom: calc(var(--companion-dock-height, 48px) + var(--companion-dock-bottom, max(12px, env(safe-area-inset-bottom))) + 10px);
     transition: bottom 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   }
   .companion-workspace[data-keyboard-open="true"] .companion-chat-layer {
@@ -1740,8 +1704,7 @@
     box-shadow: 0 3px 10px rgba(60, 30, 20, 0.08);
   }
   .companion-quick-reactions {
-    bottom: calc(var(--companion-dock-height, 108px) + var(--companion-dock-bottom, max(12px, env(safe-area-inset-bottom))) + 10px);
-    transition: bottom 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    bottom: calc(var(--companion-dock-height, 48px) + var(--companion-dock-bottom, max(12px, env(safe-area-inset-bottom))) + 10px);
   }
   .companion-composer-input {
     font-size: 16px; /* 防止 iOS Safari 在输入时强制整体页面放大致元素出界 */
@@ -4593,8 +4556,6 @@ dialog.companion-modal::backdrop {
 .companion-call-text-send { min-height: 44px; }
 .companion-call-minipill { z-index: 95; }
 @media (max-width: 1023px) {
-  .companion-dock-actions { gap: 2px; }
-  .companion-dock-action { flex: 1; min-width: 0; max-width: 90px; padding-inline: 6px; }
   .companion-workspace[data-keyboard-open="true"] .companion-call-bottom { bottom: 8px; gap: 8px; }
   .companion-workspace[data-keyboard-open="true"] .companion-call-body { max-height: 20vh; }
 }

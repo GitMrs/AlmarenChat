@@ -15,7 +15,7 @@ import {
   type LookAtState,
 } from '@/lib/companion/motion';
 import { PhysicsPlayer, type CompanionPhysics } from '@/lib/companion/physics';
-import { createPresence, advancePresence, react as reactToContact } from '@/lib/companion/presence.mjs';
+import { createPresence, advancePresence, setPetting, react as reactToContact } from '@/lib/companion/presence.mjs';
 import { hitCharacter, contactAt, eyeLocator } from '@/lib/companion/touch-hit.mjs';
 import { sampleTouchFeedback, dragTarget, stepFollow, TOUCH_DRAG_SLOP } from '@/lib/companion/touch-feedback.mjs';
 
@@ -34,6 +34,8 @@ export interface TouchContact {
   region: TouchRegion;
   side: number;
   lift: number;
+  centerX?: number;
+  eyeSpacing?: number;
 }
 
 interface Attention {
@@ -53,7 +55,7 @@ export interface StageHandle {
   getParameter(id: string): number | undefined;
   hitTest?(clientX: number, clientY: number): TouchRegion | null;
   contact?(x: number, y: number): TouchContact | null;
-  follow?(x: number, y: number, duration: number, dx?: number, dy?: number): void;
+  follow?(x: number, y: number, duration: number, dx?: number, dy?: number, pet?: number): void;
   reactToTouch?(area: string, side: number, mood: string, combo: number, hold: boolean): void;
   touch?(region: TouchRegion, side?: number, strength?: number, lift?: number): void;
 }
@@ -152,7 +154,8 @@ function updateBlink(state: BlinkState, delta: number): number {
   return state.openness;
 }
 
-function takeSnapshot(model: KoroModel): Float32Array {
+function takeSnapshot(model: KoroModel, basePose?: Float32Array): Float32Array {
+  if (basePose) return basePose.slice();
   const snapshot = new Float32Array(model.params);
   for (const id of ['ParamEyeLOpen', 'ParamEyeROpen']) {
     const idx = model.paramIndex.get(id);
@@ -176,6 +179,7 @@ interface StageRuntime {
   resting: boolean;
   settlePhysics?: boolean;
   blendSnapshot: Float32Array | null;
+  basePose?: Float32Array;
   blendDuration: number;
   blendProgress: number;
   lookAt: LookAtState;
@@ -297,7 +301,7 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
   useImperativeHandle(ref, () => ({
     restart() {
       if (runtime.current.model) {
-        runtime.current.blendSnapshot = takeSnapshot(runtime.current.model);
+        runtime.current.blendSnapshot = takeSnapshot(runtime.current.model, runtime.current.basePose);
         runtime.current.blendDuration = 0.35;
         runtime.current.blendProgress = 0;
       }
@@ -308,7 +312,7 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
     },
     reset() {
       if (runtime.current.model) {
-        runtime.current.blendSnapshot = takeSnapshot(runtime.current.model);
+        runtime.current.blendSnapshot = takeSnapshot(runtime.current.model, runtime.current.basePose);
         runtime.current.blendDuration = 0.45;
         runtime.current.blendProgress = 0;
       }
@@ -352,7 +356,7 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
     contact(x, y) {
       return runtime.current.contact?.(x, y) ?? null;
     },
-    follow(x, y, duration, dx, dy) {
+    follow(x, y, duration, dx, dy, pet) {
       const state = runtime.current;
       const rect = canvasRef.current?.getBoundingClientRect();
       if (!rect?.width || !rect.height) return;
@@ -361,12 +365,13 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
         until: performance.now() + duration,
       } : undefined;
       state.isDragging = dx !== undefined;
-      if (state.isDragging) state.touchPulse = undefined;
+      if (state.isDragging || pet !== undefined) state.touchPulse = undefined;
+      if (state.presence) setPetting(state.presence, pet, duration === 0 || state.isDragging, performance.now() / 1000);
       Object.assign(state.lookAt, dragTarget(dx ?? 0, dy ?? 0, rect.width, rect.height));
     },
     reactToTouch(area, side, mood, combo, hold) {
       const state = runtime.current;
-      if (state.presence && !state.isDragging) reactToContact(state.presence, area, side, mood, combo, hold);
+      if (state.presence && !state.isDragging) reactToContact(state.presence, area, side, mood, combo, hold, performance.now() / 1000);
     },
     touch(region: TouchRegion, side = 1, strength = 1, lift = -1) {
       if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
@@ -406,7 +411,7 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
         if (controller.signal.aborted) return;
         if (motion.Version !== 3 || !(motion.Meta?.Duration > 0) || !Array.isArray(motion.Curves)) throw new Error('动作格式无效');
         if (runtime.current.model) {
-          runtime.current.blendSnapshot = takeSnapshot(runtime.current.model);
+          runtime.current.blendSnapshot = takeSnapshot(runtime.current.model, runtime.current.basePose);
           const fadeInTime = typeof motion.Meta?.FadeInTime === 'number' && motion.Meta.FadeInTime > 0
             ? Math.min(Math.max(motion.Meta.FadeInTime, 0.25), 0.6)
             : 0.45;
@@ -436,7 +441,7 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
         .then((expression: CompanionExpression) => {
           if (!controller.signal.aborted) {
             if (runtime.current.model) {
-              runtime.current.blendSnapshot = takeSnapshot(runtime.current.model);
+              runtime.current.blendSnapshot = takeSnapshot(runtime.current.model, runtime.current.basePose);
               runtime.current.blendDuration = 0.35;
               runtime.current.blendProgress = 0;
             }
@@ -448,7 +453,7 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
         });
     } else {
       if (runtime.current.model) {
-        runtime.current.blendSnapshot = takeSnapshot(runtime.current.model);
+        runtime.current.blendSnapshot = takeSnapshot(runtime.current.model, runtime.current.basePose);
         runtime.current.blendDuration = 0.35;
         runtime.current.blendProgress = 0;
       }
@@ -613,14 +618,23 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
       const projection = new Float32Array(16);
       projection[10] = projection[15] = 1;
       const hitProjection = new Float32Array(16);
-      if (options.current.sceneGestures) runtime.current.presence = createPresence(character.id);
+      if (options.current.sceneGestures) {
+        runtime.current.presence = createPresence(character.id);
+        runtime.current.basePose = new Float32Array(model.params);
+      }
       const locateEyes = eyeLocator(character.id, model.man.art_meshes, bounds);
       const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
       runtime.current.contact = (clientX, clientY) => {
         const rect = canvas.getBoundingClientRect();
         if (!active || !rect.width || !rect.height) return null;
         const point = { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height };
-        return contactAt(point, hitProjection, bounds, model!.man.art_meshes, locateEyes()) as TouchContact | null;
+        const eyes = locateEyes();
+        const hit = contactAt(point, hitProjection, bounds, model!.man.art_meshes, eyes) as TouchContact | null;
+        if (hit?.region === 'head') {
+          hit.centerX = rect.left + (1 + hitProjection[0] * eyes.x + hitProjection[12]) * rect.width / 2;
+          hit.eyeSpacing = Math.abs(hitProjection[0] * eyes.spacing) * rect.width / 2;
+        }
+        return hit;
       };
       runtime.current.hitTest = (clientX, clientY) => {
         if (options.current.sceneGestures) return runtime.current.contact?.(clientX, clientY)?.region ?? null;
@@ -636,7 +650,9 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
           animationFrame = requestAnimationFrame(frame);
           return;
         }
-        const delta = lastFrame ? Math.min((now - lastFrame) / 1000, 0.05) : 0;
+        // Physics needs bounded steps, but touch release must not stall on slow devices.
+        const elapsed = lastFrame ? Math.max(0, (now - lastFrame) / 1000) : 0;
+        const delta = Math.min(elapsed, 0.05);
         lastFrame = now;
         const settings = options.current;
         const state = runtime.current;
@@ -680,9 +696,12 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
               state.blendSnapshot = null;
             }
           }
+          // Blend only the authored pose. Gaze, lip sync and contact are applied once below.
+          state.basePose?.set(model.params);
           const isSpeaking = Boolean(settings.speaking || (settings.speaking !== false && now < state.manualSpeakUntil));
           if (state.presence && !reduced?.matches) {
             const shouldBlink = advancePresence(state.presence, model, delta, {
+              now: now / 1000, elapsed,
               idle: settings.idlePresence && settings.playing,
               focused: state.attention?.until > now,
               speaking: isSpeaking,
