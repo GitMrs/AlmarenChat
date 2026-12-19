@@ -11,12 +11,7 @@ export async function GET(request: Request) {
   try {
     const userId = getUserIdFromRequest(request);
     if (!userId) {
-      return NextResponse.json({
-        success: true,
-        authenticated: false,
-        favorites: [],
-        favoriteKeys: [],
-      });
+      return NextResponse.json({ success: false, error: '请先登录' }, { status: 401 });
     }
 
     const favorites = getUserFavorites(userId);

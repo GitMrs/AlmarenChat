@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { trending } from '@/lib/client/api';
 import {
   Flame,
   RefreshCw,
@@ -146,7 +146,14 @@ function formatSourceTime(publishTime?: string | number, extra?: Record<string, 
 }
 
 export default function TrendingPage() {
-  const router = useRouter();
+  return (
+    <AppShell requireLogin>
+      <TrendingContent />
+    </AppShell>
+  );
+}
+
+function TrendingContent() {
   const [data, setData] = useState<SourceData[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -195,22 +202,8 @@ export default function TrendingPage() {
     setSummaryError(null);
     try {
       const catParam = activeCategory === 'favorites' ? 'all' : activeCategory;
-      const url = `/api/trending/summary?date=${targetDate}&category=${catParam}${force ? '&refresh=true' : ''}`;
-      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-      const res = await fetch(url, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        throw new Error(json.error || 'AI 汇总生成失败');
-      }
-      setSummaryData({
-        summary: json.summary,
-        cached: json.cached,
-        updatedAt: json.updatedAt,
-        date: json.date,
-        sampleCount: json.sampleCount || 35,
-      });
+      const params = `date=${targetDate}&category=${catParam}${force ? '&refresh=true' : ''}`;
+      setSummaryData(await trending.summary(params));
     } catch (err) {
       console.error('Failed to fetch summary:', err);
       setSummaryError(err instanceof Error ? err.message : 'AI 汇总生成失败');
@@ -245,16 +238,9 @@ export default function TrendingPage() {
   // 获取用户收藏列表
   const loadFavorites = async () => {
     try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-      const headers: Record<string, string> = {};
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-
-      const res = await fetch('/api/trending/favorites', { headers });
-      const json = await res.json();
-      if (json.success && Array.isArray(json.favorites)) {
-        setFavoritesList(json.favorites);
-        setFavoriteKeys(new Set(json.favoriteKeys || []));
-      }
+      const { favorites, favoriteKeys } = await trending.favorites();
+      setFavoritesList(favorites);
+      setFavoriteKeys(new Set(favoriteKeys));
     } catch (err) {
       console.warn('Failed to load favorites:', err);
     }
@@ -281,13 +267,8 @@ export default function TrendingPage() {
     else setLoading(!loadedCategoriesRef.current.has(cacheKey));
 
     try {
-      const url =
-        cat === 'all'
-          ? `/api/trending?source=all&limit=20&date=${targetDate}${force ? '&refresh=true' : ''}`
-          : `/api/trending?category=${cat}&limit=20&date=${targetDate}${force ? '&refresh=true' : ''}`;
-
-      const res = await fetch(url);
-      const json = await res.json();
+      const filter = cat === 'all' ? 'source=all' : `category=${cat}`;
+      const json = await trending.query(`${filter}&limit=20&date=${targetDate}${force ? '&refresh=true' : ''}`);
       if (json.success && Array.isArray(json.data)) {
         mergeSources(json.data);
         if (Array.isArray(json.availableDates) && json.availableDates.length > 0) {
@@ -312,8 +293,7 @@ export default function TrendingPage() {
     setRefreshingSources((prev) => ({ ...prev, [sourceId]: true }));
     setRefreshing(true);
     try {
-      const res = await fetch(`/api/trending?source=${sourceId}&limit=20&refresh=true`);
-      const json = await res.json();
+      const json = await trending.query(`source=${sourceId}&limit=20&refresh=true`);
       if (json.success && Array.isArray(json.data) && json.data.length > 0) {
         mergeSources(json.data);
       }
@@ -363,7 +343,6 @@ export default function TrendingPage() {
     item: HotItem,
     sourceInfo: { source: string; sourceName: string; category?: string }
   ) => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     const itemId = item.id || item.title;
     const key = `${sourceInfo.source}:${itemId}`;
     const isAlreadyFav = favoriteKeys.has(key);
@@ -381,34 +360,21 @@ export default function TrendingPage() {
     }
 
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-
       if (isAlreadyFav) {
-        await fetch(
-          `/api/trending/favorites?source=${encodeURIComponent(sourceInfo.source)}&itemId=${encodeURIComponent(itemId)}`,
-          { method: 'DELETE', headers }
-        );
+        await trending.removeFavorite(sourceInfo.source, itemId);
       } else {
-        const res = await fetch('/api/trending/favorites', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            source: sourceInfo.source,
-            sourceName: sourceInfo.sourceName,
-            itemId,
-            title: item.title,
-            url: item.url,
-            heat: item.heat,
-            desc: item.desc,
-            category: sourceInfo.category,
-            date: selectedDate === 'today' ? undefined : selectedDate,
-          }),
+        const { favorite } = await trending.addFavorite({
+          source: sourceInfo.source,
+          sourceName: sourceInfo.sourceName,
+          itemId,
+          title: item.title,
+          url: item.url,
+          heat: item.heat,
+          desc: item.desc,
+          category: sourceInfo.category,
+          date: selectedDate === 'today' ? undefined : selectedDate,
         });
-        const json = await res.json();
-        if (json.success && json.favorite) {
-          setFavoritesList((prev) => [json.favorite, ...prev.filter((f) => f.id !== json.favorite.id)]);
-        }
+        setFavoritesList((prev) => [favorite, ...prev.filter((f) => f.id !== favorite.id)]);
       }
     } catch (err) {
       console.error('Failed to toggle favorite:', err);
@@ -501,7 +467,7 @@ export default function TrendingPage() {
     .filter((src) => src.items.length > 0);
 
   return (
-    <AppShell>
+    <>
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
         {/* Header */}
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between mb-5">
@@ -1185,6 +1151,6 @@ export default function TrendingPage() {
           onClose={() => setNetworkModalOpen(false)}
         />
       </div>
-    </AppShell>
+    </>
   );
 }

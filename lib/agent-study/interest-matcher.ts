@@ -51,11 +51,11 @@ export interface CandidateStudyItem {
 const KNOWN_AGENT_PROFILES: Record<string, AgentInterestProfile> = {
   'companion-nari': {
     keywords: ['心理', '治愈', '生活', '美食', '做饭', '烘焙', '温暖', '情绪', '日常', '花房', '摄影', '手作'],
-    preferredSources: ['bilibili', 'zhihu', 'weibo', 'weread', 'douban-movie'],
+    preferredSources: ['bilibili', 'zhihu', 'weread', 'douban-movie'],
   },
   'companion-yume': {
     keywords: ['音乐', '歌姬', '二次元', '动漫', '游戏', '流行', '好玩', '元气', '节奏', '翻唱'],
-    preferredSources: ['bilibili', 'acfun', 'genshin', 'weibo', 'zhihu'],
+    preferredSources: ['bilibili', 'acfun', 'genshin', 'zhihu'],
   },
   'companion-lafei': {
     keywords: ['动漫', '二次元', '红酒', '美食', '打盹', '放松', '休闲', '游戏', '睡眠', '调酒'],
@@ -63,7 +63,7 @@ const KNOWN_AGENT_PROFILES: Record<string, AgentInterestProfile> = {
   },
   'companion-mao': {
     keywords: ['猫', '萌宠', '小鱼干', '可爱', '生活', '日常', '趣味', '零食', '宠物'],
-    preferredSources: ['bilibili', 'zhihu', 'weibo', 'douban-movie'],
+    preferredSources: ['bilibili', 'zhihu', 'douban-movie'],
   },
 };
 
@@ -90,7 +90,7 @@ export function resolveAgentInterestProfile(agent: {
 
   if (/心理|情绪|陪伴|治愈/i.test(category + desc)) {
     keywords.push('心理', '情绪', '治愈', '生活', '成长', '人际', '日常', '沟通');
-    preferredSources = ['bilibili', 'zhihu', 'weread', 'weibo'];
+    preferredSources = ['bilibili', 'zhihu', 'weread'];
   } else if (/代码|技术|开发|架构|工程|编程/i.test(category + desc)) {
     keywords.push('开源', 'AI', '架构', '前端', '算法', '代码', '工具', '技术', '全栈');
     preferredSources = ['hellogithub', 'juejin', 'csdn', 'ithome', 'zhihu'];
@@ -105,7 +105,7 @@ export function resolveAgentInterestProfile(agent: {
     preferredSources = ['bilibili', 'acfun', 'genshin', 'douban-movie', 'hupu'];
   } else {
     keywords.push('生活', '新知', '有趣', '技能', '思考', '科技', '热点');
-    preferredSources = ['bilibili', 'zhihu', '36kr', 'sspai', 'weibo'];
+    preferredSources = ['bilibili', 'zhihu', '36kr', 'sspai'];
   }
 
   // 从描述提取补充词

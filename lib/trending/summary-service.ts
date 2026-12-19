@@ -69,7 +69,7 @@ export async function distillTrendingContext(options?: {
     let takeCount = 3;
 
     // 核心综合大众源权重提升
-    if (['zhihu', 'weibo'].includes(snap.source)) {
+    if (snap.source === 'zhihu') {
       takeCount = category === 'all' ? 5 : 6;
     } else if (['baidu', 'toutiao'].includes(snap.source)) {
       takeCount = category === 'all' ? 4 : 5;
@@ -192,7 +192,7 @@ export async function getOrGenerateTrendingSummary(options?: {
     : '### 💡 独家洞察与反思\n（提炼 1~2 点深层规律、消费/社交观念转向或对普通人与从业者的启发）';
 
   const prompt = `${roleTitle}。
-以下是【${dateLabel}】从主流渠道（${isCrypto ? '律动 BlockBeats、Foresight News、欧易星球热议、CoinTelegraph 等' : '知乎、微博、百度、36氪、B站等'}）提炼出的核心事件（共 ${sampleCount} 条代表动态）：
+以下是【${dateLabel}】从主流渠道（${isCrypto ? '律动 BlockBeats、Foresight News、欧易星球热议、CoinTelegraph 等' : '知乎、百度、36氪、B站等'}）提炼出的核心事件（共 ${sampleCount} 条代表动态）：
 
 ${distilledText}
 

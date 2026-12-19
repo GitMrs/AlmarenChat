@@ -176,7 +176,6 @@ async function fetchRemoteItems(config: TrendingSourceConfig): Promise<Normalize
     switch (config.type) {
       case 'zhihu':
         return parseZhihu(data);
-      case 'weibo':
       case 'toutiao':
         return parseDouHotlist(data, config.id, config.name);
       case 'bilibili':
@@ -341,9 +340,6 @@ export function detectTrendingIntent(message: string): { wantsTrending: boolean;
   if (hasTrendingFlavor('知乎')) {
     return { wantsTrending: true, preferredSource: 'zhihu' };
   }
-  if (hasTrendingFlavor('微博')) {
-    return { wantsTrending: true, preferredSource: 'weibo' };
-  }
   if (hasTrendingFlavor('百度')) {
     return { wantsTrending: true, preferredSource: 'baidu' };
   }
@@ -404,17 +400,17 @@ export function detectTrendingIntent(message: string): { wantsTrending: boolean;
 
   const matched = genericKeywords.some((kw) => normalized.includes(kw));
   if (matched) {
-    return { wantsTrending: true, preferredSource: 'all' }; // 聚合知乎 + 微博 + 百度
+    return { wantsTrending: true, preferredSource: 'all' };
   }
 
   return { wantsTrending: false };
 }
 
 /**
- * 跨平台聚合热搜快照：提取知乎、微博、百度等前列热点，给 Agent 形成全网综合全景
+ * 跨平台聚合热搜快照，默认提取知乎和百度的前列热点
  */
 export async function getCompositeTrendingSnapshot(
-  sourceIds: string[] = ['zhihu', 'weibo', 'baidu']
+  sourceIds: string[] = ['zhihu', 'baidu']
 ): Promise<TrendingSnapshot> {
   const snapshots = await Promise.all(
     sourceIds.map(async (id) => {

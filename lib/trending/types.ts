@@ -20,7 +20,7 @@ export interface TrendingSourceConfig {
   categoryName: string;
   icon: string;
   url: string;
-  type: 'zhihu' | '36kr' | 'bilibili' | 'baidu' | 'weibo' | 'toutiao' | 'dailyhot' | 'rss' | 'binance' | 'okx' | 'blockbeats' | 'foresight';
+  type: 'zhihu' | '36kr' | 'bilibili' | 'baidu' | 'toutiao' | 'dailyhot' | 'rss' | 'binance' | 'okx' | 'blockbeats' | 'foresight';
   description: string;
   enabled?: boolean;
 }

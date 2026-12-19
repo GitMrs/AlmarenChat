@@ -12,6 +12,7 @@ interface AppShellProps {
   mainClassName?: string;
   hideHeader?: boolean;
   hideBottomNav?: boolean;
+  requireLogin?: boolean;
 }
 
 const navItems = [
@@ -33,10 +34,10 @@ let cachedAuthState: {
   checkedAt: 0,
 };
 
-let inFlightAuthPromise: Promise<boolean> | null = null;
+let inFlightAuthPromise: Promise<boolean | null> | null = null;
 const AUTH_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes cache
 
-async function verifyAuth(token: string, force = false): Promise<boolean> {
+async function verifyAuth(token: string, force = false): Promise<boolean | null> {
   const now = Date.now();
   if (
     !force &&
@@ -65,8 +66,7 @@ async function verifyAuth(token: string, force = false): Promise<boolean> {
       cachedAuthState = { token, isValid: ok, checkedAt: Date.now() };
       return ok;
     } catch {
-      // Keep optimistic login state on transient network failure if previously verified
-      return cachedAuthState.isValid || true;
+      return null;
     } finally {
       inFlightAuthPromise = null;
     }
@@ -80,13 +80,14 @@ export default function AppShell({
   mainClassName,
   hideHeader = false,
   hideBottomNav = false,
+  requireLogin = false,
 }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
 
   // During client-side navigation (after initial mount), retain verified login status directly to prevent header flickering
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
-    if (!hasClientMounted || typeof window === 'undefined') {
+    if (requireLogin || !hasClientMounted || typeof window === 'undefined') {
       return false;
     }
     const token = localStorage.getItem('token');
@@ -105,7 +106,10 @@ export default function AppShell({
       const token = localStorage.getItem('token');
       if (!token) {
         cachedAuthState = { token: null, isValid: false, checkedAt: 0 };
-        if (!cancelled) setIsLoggedIn(false);
+        if (!cancelled) {
+          setIsLoggedIn(false);
+          if (requireLogin) router.replace(`/login?redirect=${pathname}`);
+        }
         return;
       }
 
@@ -121,14 +125,15 @@ export default function AppShell({
       }
 
       // Optimistically show logged in state if token exists
-      if (!cancelled) {
+      if (!cancelled && !requireLogin) {
         setIsLoggedIn(true);
       }
 
       const isValid = await verifyAuth(token, force);
-      if (!cancelled) {
-        setIsLoggedIn(isValid);
-      }
+      if (cancelled) return;
+      if (isValid && localStorage.getItem('token') !== token) return;
+      setIsLoggedIn(isValid ?? !requireLogin);
+      if (requireLogin && !isValid) router.replace(`/login?redirect=${pathname}`);
     };
 
     const handleAuthChange = () => {
@@ -144,7 +149,9 @@ export default function AppShell({
       window.removeEventListener('storage', handleAuthChange);
       window.removeEventListener('almaren-auth-change', handleAuthChange);
     };
-  }, []);
+  }, [requireLogin, pathname, router]);
+
+  if (requireLogin && !isLoggedIn) return null;
 
   const isActive = (href: string) => {
     if (href === '/') return pathname === '/';

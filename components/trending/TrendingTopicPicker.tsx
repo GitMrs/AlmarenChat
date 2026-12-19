@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { trending } from '@/lib/client/api';
 import { Flame, RefreshCw, ExternalLink, MessageSquare, X, Star, Clock } from 'lucide-react';
 
 interface HotItem {
@@ -229,8 +230,7 @@ export default function TrendingTopicPicker({
   useEffect(() => {
     if (!isOpen) return;
     loadFavorites();
-    fetch('/api/trending?source=sources')
-      .then((r) => r.json())
+    trending.sources()
       .then((res) => {
         if (res.success) {
           if (Array.isArray(res.categories) && res.categories.length > 0) {
@@ -251,13 +251,8 @@ export default function TrendingTopicPicker({
     setError('');
 
     try {
-      const res = await fetch(`/api/trending?source=${sourceId}&limit=25${force ? '&refresh=true' : ''}`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.items)) {
-        setItems(data.items);
-      } else {
-        setError(data.error || '获取热榜失败');
-      }
+      const { data } = await trending.query(`source=${sourceId}&limit=25${force ? '&refresh=true' : ''}`);
+      setItems(data[0]?.items ?? []);
     } catch (err: any) {
       setError(err?.message || '网络请求异常');
     } finally {
