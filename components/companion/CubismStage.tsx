@@ -2,6 +2,7 @@
 
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { CompanionCharacter } from '@/lib/companion/catalog';
+import { advanceAttention, createAttention } from '@/lib/companion/presence.mjs';
 import { ensureCubismRuntime } from '@/lib/companion/cubism-loader';
 import type { FramingMode, StageHandle, StageProps, StageSnapshot } from './CompanionStage';
 
@@ -13,6 +14,14 @@ export const CubismStage = forwardRef<StageHandle, StageProps>(function CubismSt
 
   const appRef = useRef<any>(null);
   const modelRef = useRef<any>(null);
+  const backgroundFocus = useRef(false);
+  const returnTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resetFocus = () => {
+    if (returnTimer.current) clearTimeout(returnTimer.current);
+    returnTimer.current = null;
+    backgroundFocus.current = false;
+    modelRef.current?.internalModel.focusController.focus(0, 0);
+  };
   const endedFiredRef = useRef<boolean>(false);
   const speakingTimeRef = useRef<number>(0);
   const manualSpeakUntilRef = useRef<number>(-Infinity);
@@ -78,6 +87,21 @@ export const CubismStage = forwardRef<StageHandle, StageProps>(function CubismSt
       try {
         model.internalModel.coreModel.setParameterValueById(id, value);
       } catch {}
+    },
+    focusBackground(x, y, duration) {
+      if (!duration || options.current.lookAt === false || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        if (backgroundFocus.current) resetFocus();
+        return;
+      }
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (!rect?.width || !rect.height) return;
+      if (returnTimer.current) clearTimeout(returnTimer.current);
+      backgroundFocus.current = true;
+      modelRef.current?.internalModel.focusController.focus(
+        Math.tanh(((x - rect.left) / rect.width - 0.5) * 3) * 0.65,
+        Math.tanh((0.35 - (y - rect.top) / rect.height) * 3) * 0.45,
+      );
+      returnTimer.current = Number.isFinite(duration) ? setTimeout(resetFocus, duration) : null;
     },
     hitTest(clientX, clientY) {
       const model = modelRef.current;
@@ -175,10 +199,25 @@ export const CubismStage = forwardRef<StageHandle, StageProps>(function CubismSt
           }
         });
 
+        const attention = createAttention();
+        const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+        const core = model.internalModel.coreModel;
+        const applyAttention = (id: string, offset: number, center = 0) => {
+          const delta = center ? offset - center * core.getParameterValueById(id) : offset;
+          if (delta) core.addParameterValueById(id, delta);
+        };
+        let lastFrame = performance.now();
         // 嘴型动作 / 说话联动 (beforeModelUpdate 钩子)
         model.internalModel.on('beforeModelUpdate', () => {
           if (!active) return;
           const isSpeaking = options.current.speaking || Date.now() < manualSpeakUntilRef.current;
+          const now = performance.now();
+          const settings = options.current;
+          const available = settings.idlePresence && settings.playing && !isSpeaking
+            && !backgroundFocus.current && !reduced?.matches && !document.hidden;
+          advanceAttention(attention, Math.min((now - lastFrame) / 1000, 0.05), now / 1000,
+            settings.presenceSignals, available, settings.autoBlink, applyAttention);
+          lastFrame = now;
           const paramId = character.id === 'mao' ? 'ParamA' : 'ParamMouthOpenY';
           try {
             if (isSpeaking) {
@@ -351,6 +390,7 @@ export const CubismStage = forwardRef<StageHandle, StageProps>(function CubismSt
 
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0 && event.pointerType === 'mouse') return;
+      if (backgroundFocus.current) resetFocus();
       isPointerDown = true;
       isDragging = false;
       dragStartX = event.clientX;
@@ -362,7 +402,7 @@ export const CubismStage = forwardRef<StageHandle, StageProps>(function CubismSt
 
     const onPointerMove = (event: PointerEvent) => {
       const model = modelRef.current;
-      if (!model || !isPointerDown) return;
+      if (!model || !isPointerDown || backgroundFocus.current) return;
 
       if (!isDragging) {
         const dist = Math.hypot(event.clientX - dragStartX, event.clientY - dragStartY);
@@ -376,7 +416,7 @@ export const CubismStage = forwardRef<StageHandle, StageProps>(function CubismSt
         const headCenterY = rect.top + rect.height * 0.35;
         const rx = (event.clientX - headCenterX) / (rect.width * 0.45);
         const ry = -(event.clientY - headCenterY) / (rect.height * 0.35);
-        model.focus(Math.max(-1, Math.min(1, rx)), Math.max(-1, Math.min(1, ry)));
+        model.internalModel.focusController.focus(rx, ry);
       }
     };
 
@@ -385,10 +425,7 @@ export const CubismStage = forwardRef<StageHandle, StageProps>(function CubismSt
       if (isPointerDown) {
         isPointerDown = false;
         isDragging = false;
-        const model = modelRef.current;
-        if (model) {
-          model.focus(0, 0);
-        }
+        if (!backgroundFocus.current) resetFocus();
       }
     };
 
@@ -399,6 +436,7 @@ export const CubismStage = forwardRef<StageHandle, StageProps>(function CubismSt
     window.addEventListener('blur', onPointerUp);
 
     return () => {
+      if (backgroundFocus.current) resetFocus();
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);

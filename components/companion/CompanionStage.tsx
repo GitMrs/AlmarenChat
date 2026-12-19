@@ -39,6 +39,7 @@ export interface TouchContact {
 }
 
 interface Attention {
+  background?: boolean;
   x: number;
   y: number;
   until: number;
@@ -55,6 +56,7 @@ export interface StageHandle {
   getParameter(id: string): number | undefined;
   hitTest?(clientX: number, clientY: number): TouchRegion | null;
   contact?(x: number, y: number): TouchContact | null;
+  focusBackground?(x: number, y: number, duration: number): void;
   follow?(x: number, y: number, duration: number, dx?: number, dy?: number, pet?: number): void;
   reactToTouch?(area: string, side: number, mood: string, combo: number, hold: boolean): void;
   touch?(region: TouchRegion, side?: number, strength?: number, lift?: number): void;
@@ -74,6 +76,9 @@ export interface StageProps {
   lookAt?: boolean;
   sceneGestures?: boolean;
   idlePresence?: boolean;
+  presenceSignals?: {
+    typingUntil: number; returnedAt: number; warmUntil: number; pressed: boolean; hidden: boolean;
+  };
   speaking?: boolean;
   customMotion?: CompanionMotion | null;
   seekTime?: number;
@@ -355,6 +360,19 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
     },
     contact(x, y) {
       return runtime.current.contact?.(x, y) ?? null;
+    },
+    focusBackground(x, y, duration) {
+      const state = runtime.current;
+      if (!duration) {
+        if (state.attention?.background) state.attention.until = 0;
+        return;
+      }
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (!rect?.width || !rect.height) return;
+      state.attention = {
+        background: true, until: performance.now() + duration,
+        x: (x - rect.left) / rect.width, y: (y - rect.top) / rect.height,
+      };
     },
     follow(x, y, duration, dx, dy, pet) {
       const state = runtime.current;
@@ -703,6 +721,7 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
             const shouldBlink = advancePresence(state.presence, model, delta, {
               now: now / 1000, elapsed,
               idle: settings.idlePresence && settings.playing,
+              signals: settings.presenceSignals,
               focused: state.attention?.until > now,
               speaking: isSpeaking,
               dragging: state.isDragging,
@@ -764,6 +783,11 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
               state.eyes.targetY = Math.tanh((eyeY - focus.y) * 3);
             } else {
               state.eyes.targetX = state.eyes.targetY = 0;
+            }
+            // Lead with the eyes, then turn the head slightly without applying drag force.
+            if (focus?.background) {
+              state.lookAt.targetX = state.eyes.targetX * 0.48;
+              state.lookAt.targetY = state.eyes.targetY * 0.32;
             }
             if (!enabled) state.lookAt.targetX = state.lookAt.targetY = 0;
             stepFollow(state.eyes, delta, focus && focus.until > now ? 34 : 12);

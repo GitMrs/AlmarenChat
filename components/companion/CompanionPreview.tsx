@@ -139,6 +139,13 @@ function CompanionSession({
 }: CompanionSessionProps) {
   const router = useRouter();
   const stage = useRef<StageHandle>(null);
+  // Only timestamps and interaction flags reach the renderer, never draft contents.
+  const signals = useRef({ typingUntil: 0, returnedAt: -Infinity, warmUntil: 0, pressed: false, hidden: false });
+  const stopListening = () => { signals.current.typingUntil = 0; };
+  const editDraft = (value: string) => {
+    signals.current.typingUntil = value.trim() ? performance.now() / 1000 + 2.8 : 0;
+    onDraftChange?.(value);
+  };
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const panelTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -151,7 +158,8 @@ function CompanionSession({
   const [expressionId, setExpressionId] = useState('');
   const [showStickers, setShowStickers] = useState(false);
   const [immersive, setImmersive] = useState(false);
-  const blankPress = useRef<{ id: number; x: number; y: number; time: number } | null>(null);
+  const backgroundLight = useRef<HTMLDivElement>(null);
+  const blankPress = useRef<{ id: number; x: number; y: number; time: number; dragging: boolean; trailAt: number } | null>(null);
   const previousBlank = useRef<{ x: number; y: number; time: number } | null>(null);
 
   const activeMessages = useMemo(() => {
@@ -253,6 +261,8 @@ function CompanionSession({
     comboCountRef.current = 0;
     exhaustedUntilRef.current = 0;
     lastTapLineTextRef.current = undefined;
+    signals.current.pressed = false;
+    signals.current.warmUntil = 0;
     dragStartRef.current = null;
     lastHoldEndRef.current = -Infinity;
     pointerHitRef.current = null;
@@ -337,6 +347,7 @@ function CompanionSession({
   const canHideControls = usable && callPhase === 'idle' && !activePanel && !keyboardOpen && !isComposerMicRecording;
   useEffect(() => {
     if (!canHideControls) {
+      stage.current?.focusBackground?.(0, 0, 0);
       blankPress.current = previousBlank.current = null;
       setImmersive(false);
     }
@@ -707,8 +718,29 @@ function CompanionSession({
     respondToTouch(1, true);
   };
 
+  // Keep short-lived trail nodes outside React so dragging never rerenders the scene.
+  const lightBackground = (e: React.PointerEvent, trail = false) => {
+    const layer = backgroundLight.current;
+    if (!layer || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    if (x < 0 || y < 0 || x > rect.width || y > rect.height) return;
+    const light = document.createElement('span');
+    light.className = trail ? 'companion-light-trail' : 'companion-light-ripple';
+    light.style.left = x + 'px';
+    light.style.top = y + 'px';
+    light.addEventListener('animationend', () => light.remove(), { once: true });
+    light.addEventListener('animationcancel', () => light.remove(), { once: true });
+    if (layer.childElementCount >= 18) layer.firstElementChild?.remove();
+    layer.appendChild(light);
+  };
+
   const handleScenePointerDown = (e: React.PointerEvent) => {
-    blankPress.current = null;
+    if (blankPress.current) {
+      stage.current?.focusBackground?.(0, 0, 0);
+      blankPress.current = previousBlank.current = null;
+      return;
+    }
     if (!usable || dragStartRef.current || e.isPrimary === false || e.button > 0) {
       previousBlank.current = null;
       return;
@@ -726,20 +758,23 @@ function CompanionSession({
       ? contactRef.current?.region ?? null
       : stage.current?.hitTest ? stage.current.hitTest(e.clientX, e.clientY) : 'body';
     pointerHitRef.current = region !== null;
-    if (!region && window.matchMedia?.('(max-width: 1023px)').matches) {
+    if (!region) {
       if (canHideControls) {
-        blankPress.current = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
+        blankPress.current = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp, dragging: false, trailAt: -Infinity };
+        lightBackground(e);
+        stage.current?.focusBackground?.(e.clientX, e.clientY, Infinity);
         try { target.setPointerCapture(e.pointerId); } catch { /* capture is optional */ }
       }
       return;
     }
     previousBlank.current = null;
-    if (sceneGestures && !region) return;
+
     try {
       target.setPointerCapture(e.pointerId);
     } catch {
       // 容错处理
     }
+    signals.current.pressed = true;
     dragStartRef.current = {
       x: e.clientX, y: e.clientY, pointerId: e.pointerId,
       stroke: startStroke(contactRef.current, e.clientX, e.clientY, Date.now()),
@@ -767,8 +802,13 @@ function CompanionSession({
   const handleScenePointerMove = (e: React.PointerEvent) => {
     const blank = blankPress.current;
     if (blank && blank.id === e.pointerId) {
-      if (Math.hypot(e.clientX - blank.x, e.clientY - blank.y) > 10) {
-        blankPress.current = previousBlank.current = null;
+      if (!blank.dragging && Math.hypot(e.clientX - blank.x, e.clientY - blank.y) <= 10) return;
+      blank.dragging = true;
+      previousBlank.current = null;
+      stage.current?.focusBackground?.(e.clientX, e.clientY, Infinity);
+      if (e.timeStamp - blank.trailAt >= 32) {
+        blank.trailAt = e.timeStamp;
+        lightBackground(e, true);
       }
       return;
     }
@@ -820,7 +860,10 @@ function CompanionSession({
       blankPress.current = null;
       const last = previousBlank.current;
       previousBlank.current = null;
-      if (e.type !== 'pointerup' || !canHideControls || e.timeStamp - blank.time > 300 ||
+      const released = e.type === 'pointerup' && canHideControls;
+      stage.current?.focusBackground?.(e.clientX, e.clientY, released ? 1200 : 0);
+      if (!released || blank.dragging || !window.matchMedia?.('(max-width: 1023px)').matches ||
+        e.timeStamp - blank.time > 300 ||
         Math.hypot(e.clientX - blank.x, e.clientY - blank.y) > 10 ||
         stage.current?.hitTest?.(e.clientX, e.clientY)) return;
       if (last && e.timeStamp - last.time <= 360 && Math.hypot(last.x - blank.x, last.y - blank.y) <= 32) {
@@ -836,6 +879,8 @@ function CompanionSession({
     const now = Date.now();
     const wasDragging = isDraggingGazeRef.current;
     const wasPetted = dragStartRef.current.stroke?.active;
+    signals.current.pressed = false;
+    if (wasPetted && e?.type === 'pointerup') signals.current.warmUntil = performance.now() / 1000 + 8;
     if (sceneGestures) {
       const linger = e?.type === 'pointerup' ? (e.pointerType === 'touch' ? 1400 : 4500) : 0;
       stage.current?.follow?.(e?.clientX ?? 0, e?.clientY ?? 0, linger);
@@ -882,7 +927,10 @@ function CompanionSession({
 
   useEffect(() => {
     const cancelDrag = () => {
+      signals.current.pressed = false;
+      signals.current.typingUntil = 0;
       blankPress.current = previousBlank.current = null;
+      stage.current?.focusBackground?.(0, 0, 0);
       stage.current?.follow?.(0, 0, 0);
       dragStartRef.current = null;
       lastDragParticleRef.current = null;
@@ -894,9 +942,26 @@ function CompanionSession({
       lastDragEndRef.current = Date.now();
     };
     window.addEventListener('blur', cancelDrag);
-    const visibility = () => { if (document.hidden) cancelDrag(); };
+    let awaySince: number | null = null;
+    const visibility = () => {
+      const now = performance.now() / 1000;
+      const input = signals.current;
+      input.hidden = document.hidden;
+      if (input.hidden) {
+        awaySince ??= now;
+        input.warmUntil = 0;
+        cancelDrag();
+      } else if (awaySince !== null) {
+        if (now - awaySince >= 30) input.returnedAt = now;
+        awaySince = null;
+      }
+    };
+    if (document.hidden) awaySince = performance.now() / 1000;
     document.addEventListener('visibilitychange', visibility);
-    return () => { window.removeEventListener('blur', cancelDrag); document.removeEventListener('visibilitychange', visibility); };
+    return () => {
+      window.removeEventListener('blur', cancelDrag);
+      document.removeEventListener('visibilitychange', visibility);
+    };
   }, []);
 
   // 待机动作自然轮巡：当一个待机动作结束时，平滑过渡到下一个自然待机动作
@@ -1236,13 +1301,12 @@ function CompanionSession({
       || target === e.currentTarget
       || Boolean(target.closest?.('.companion-scene-backdrop'));
     if (!usable || (!isCanvasTarget && !isSceneBackground)) return;
-    if (isSceneBackground && window.matchMedia?.('(max-width: 1023px)').matches) {
+    if (isSceneBackground) {
       pointerHitRef.current = null;
       pressVisualRef.current = false;
       return;
     }
     if (sceneGestures) {
-      if (isSceneBackground) return;
       // Retain the original contact even when recoil moved the mesh before click.
       if (!pressVisualRef.current) {
         contactRef.current = stage.current?.contact?.(e.clientX, e.clientY) ?? null;
@@ -1253,7 +1317,6 @@ function CompanionSession({
         lastTouchSideRef.current = contactRef.current?.side ?? 1;
       }
     }
-    if (isSceneBackground) pointerHitRef.current = null;
     if (Date.now() - lastHoldEndRef.current < 400) return;
 
     // 若刚才是在按住拖拽视线引导（释放后 400ms 内），不误触发角色轻点对白与粒子
@@ -1292,6 +1355,9 @@ function CompanionSession({
     const combo = isConsecutive ? comboCountRef.current + 1 : 1;
     comboCountRef.current = combo;
     lastTapTimeRef.current = now;
+    if (combo >= 2 && (!modernTouch || lastTouchRegionRef.current === 'head')) {
+      signals.current.warmUntil = performance.now() / 1000 + 8;
+    }
     if (modernTouch) {
       respondToTouch(combo);
       return;
@@ -1347,6 +1413,7 @@ function CompanionSession({
     if (isComposingRef.current) return;
     const text = messageText.trim();
     if (!text || isStreaming || !usable || callPhase !== 'idle') return;
+    stopListening();
     mobileFollowRef.current = true;
     desktopFollowRef.current = true;
     primeReplyAudio();
@@ -1620,7 +1687,8 @@ function CompanionSession({
             framingMode={callPhase === 'dialing' || callPhase === 'answering' || callPhase === 'connected' ? 'half' : framingMode}
             autoBlink={autoBlink}
             sceneGestures={sceneGestures}
-            idlePresence={autoIdle && !isStreaming && callPhase === 'idle'}
+            presenceSignals={signals.current}
+            idlePresence={autoIdle && !isStreaming && callPhase === 'idle' && !isComposerMicRecording && !activePanel && !expressionId}
             lookAt={lookAt}
             speaking={isSpeaking || call.speaking}
             onReady={() => setReady(true)}
@@ -1637,6 +1705,7 @@ function CompanionSession({
             </div>
           )}
 
+          <div ref={backgroundLight} aria-hidden="true" className="companion-background-light" />
           {/* 点击飘动的心动粒子 (Hearts & Petals) */}
           {pressPoint && (
             <span aria-hidden="true" className={`companion-press-feedback${pressPoint.held ? ' is-held' : ''}`}
@@ -1788,7 +1857,7 @@ function CompanionSession({
                 placeholder={callPhase !== 'idle' ? '通话中，可先写下聊天草稿…' : effectiveIsReplying ? '可以先写下一句…' : isComposerMicRecording ? '正在倾听你说的话…' : `和${character.name}聊聊…`}
                 value={messageText}
                 onFocus={() => setShowStickers(false)}
-                onChange={e => onDraftChange?.(e.target.value)}
+                onChange={e => editDraft(e.target.value)} onBlur={stopListening}
                 onCompositionStart={() => { isComposingRef.current = true; }}
                 onCompositionEnd={() => { isComposingRef.current = false; }}
                 onKeyDown={handleComposerKeyDown}
@@ -1938,7 +2007,7 @@ function CompanionSession({
                     className="companion-desktop-composer-input"
                     placeholder={callPhase !== 'idle' ? '通话中，可先写下聊天草稿…' : effectiveIsReplying ? `${character.name} 正在认真回复中…` : isComposerMicRecording ? '正在倾听你说的话...' : `和${character.name}聊聊... (按 Enter 发送)`}
                     value={messageText}
-                    onChange={e => onDraftChange?.(e.target.value)}
+                    onChange={e => editDraft(e.target.value)} onBlur={stopListening}
                     onCompositionStart={() => { isComposingRef.current = true; }}
                     onCompositionEnd={() => { isComposingRef.current = false; }}
                     onKeyDown={handleComposerKeyDown}

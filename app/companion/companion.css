@@ -4721,3 +4721,55 @@ dialog.companion-modal::backdrop {
     display: none;
   }
 }
+
+/* Background light stays below the controls and never intercepts gestures. */
+.companion-background-light {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 3;
+}
+.companion-light-ripple, .companion-light-trail {
+  position: absolute;
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fffbe9e6, #ffda8640 32%, transparent 70%);
+  border: 1px solid #ffe8acc4;
+  box-shadow: inset 0 0 10px #ffda8666, 0 0 7px #ffda864d;
+  animation: companion-light-spread 720ms ease-out both;
+}
+.companion-light-ripple::before, .companion-light-ripple::after {
+  content: "✦";
+  position: absolute;
+  color: #fff6cf;
+  font-size: 15px;
+  text-shadow: 0 0 5px #ffcd6e;
+  right: 5%;
+  top: 4%;
+}
+.companion-light-ripple::after {
+  right: 85%;
+  top: 72%;
+  font-size: 11px;
+}
+.companion-light-trail {
+  width: 22px;
+  height: 22px;
+  border: none;
+  box-shadow: none;
+  animation: companion-light-fade 380ms ease-out both;
+}
+@keyframes companion-light-spread {
+  from { transform: translate(-50%, -50%) scale(.22); opacity: 1; }
+  to { transform: translate(-50%, -50%) scale(1.2); opacity: 0; }
+}
+@keyframes companion-light-fade {
+  from { transform: translate(-50%, -50%); opacity: .8; }
+  to { transform: translate(-50%, -50%) scale(.2); opacity: 0; }
+}
+.companion-page[data-immersive="true"] .companion-background-light { opacity: .62; }
+@media (prefers-reduced-motion: reduce) {
+  .companion-background-light { display: none; }
+}
