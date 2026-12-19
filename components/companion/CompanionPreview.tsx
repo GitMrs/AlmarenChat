@@ -18,7 +18,7 @@ import { primeChatAudio } from '@/lib/companion/chat-audio';
 import { tts } from '@/lib/client/api';
 import { cleanMarkdownForTTS } from '@/lib/tts/markdown-cleaner';
 import MessageReasoning from '@/components/chat/MessageReasoning';
-import { pickIdle, startStroke, trackStroke, startsDrag, touchMood, TOUCH_DRAG_SLOP, TOUCH_HOLD_MS, TOUCH_VOICE_GAP_MS, TOUCH_COMBO_MS } from '@/lib/companion/touch-feedback.mjs';
+import { idleForMood, pickIdle, startStroke, trackStroke, startsDrag, touchMood, TOUCH_DRAG_SLOP, TOUCH_HOLD_MS, TOUCH_VOICE_GAP_MS, TOUCH_COMBO_MS } from '@/lib/companion/touch-feedback.mjs';
 
 interface CompanionDisplayMessage {
   id: string;
@@ -140,7 +140,10 @@ function CompanionSession({
   const router = useRouter();
   const stage = useRef<StageHandle>(null);
   // Only timestamps and interaction flags reach the renderer, never draft contents.
-  const signals = useRef({ typingUntil: 0, returnedAt: -Infinity, warmUntil: 0, pressed: false, hidden: false });
+  const signals = useRef({
+    typingUntil: 0, returnedAt: -Infinity, warmUntil: 0, pressed: false, hidden: false,
+    mood: '', moodUntil: 0,
+  });
   const stopListening = () => { signals.current.typingUntil = 0; };
   const editDraft = (value: string) => {
     signals.current.typingUntil = value.trim() ? performance.now() / 1000 + 2.8 : 0;
@@ -602,6 +605,11 @@ function CompanionSession({
     if (!ready || !reply || reply.id === lastReplyIdRef.current) return;
     lastReplyIdRef.current = reply.id;
     const reaction = getCompanionReplyReaction(character, reply.emotion);
+    const mood = reply.emotion;
+    const duration = mood === 'surprised' ? 7 : mood === 'angry' ? 12 : 24;
+    signals.current.mood = mood;
+    signals.current.moodUntil = performance.now() / 1000 + duration;
+    signals.current.warmUntil = 0;
     if (reaction.motionId) {
       if (motionId === reaction.motionId) stage.current?.restart();
       setMotionId(reaction.motionId);
@@ -970,9 +978,14 @@ function CompanionSession({
     if (autoIdle) {
       if (isTransitioningMotionRef.current) return;
       isTransitioningMotionRef.current = true;
-      const nextId = pickIdle(behavior.idlePool, motionId, recentIdle.current);
+      const now = performance.now() / 1000;
+      const input = signals.current;
+      const mood = input.typingUntil > now ? 'thinking' : input.moodUntil > now ? input.mood : '';
+      const pool = idleForMood(behavior.idlePool, mood);
+      const nextId = pickIdle(pool, motionId, recentIdle.current);
       if (sceneGestures) recentIdle.current = [motionId, ...recentIdle.current].slice(0, 4);
-      setMotionId(nextId);
+      if (nextId === motionId) stage.current?.restart();
+      else setMotionId(nextId);
       setPlaying(true);
       setSessionTimeout(() => {
         isTransitioningMotionRef.current = false;
@@ -1366,7 +1379,7 @@ function CompanionSession({
     // 4. 核心：播放语音中，做禁用不要覆盖，只累计连击次数！
     if (isPlayingVoiceRef.current) {
       // 若连击数达到较高档位，给视觉微反馈（例如脸红），但不打断当前播放的语音
-      if (combo >= 3 && !expressionId) {
+      if (combo >= 3 && !expressionId && signals.current.moodUntil <= performance.now() / 1000) {
         setExpressionId(tapExpression);
         if (expressionResetTimerRef.current) clearSessionTimeout(expressionResetTimerRef.current);
         expressionResetTimerRef.current = setSessionTimeout(() => setExpressionId(''), 3000);

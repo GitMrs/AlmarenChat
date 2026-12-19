@@ -77,6 +77,7 @@ export interface StageProps {
   sceneGestures?: boolean;
   idlePresence?: boolean;
   presenceSignals?: {
+    mood: string; moodUntil: number;
     typingUntil: number; returnedAt: number; warmUntil: number; pressed: boolean; hidden: boolean;
   };
   speaking?: boolean;
@@ -722,6 +723,7 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
               now: now / 1000, elapsed,
               idle: settings.idlePresence && settings.playing,
               signals: settings.presenceSignals,
+              moodEnabled: settings.idlePresence && settings.playing && !state.isDragging,
               focused: state.attention?.until > now,
               speaking: isSpeaking,
               dragging: state.isDragging,
@@ -785,9 +787,10 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
               state.eyes.targetX = state.eyes.targetY = 0;
             }
             // Lead with the eyes, then turn the head slightly without applying drag force.
-            if (focus?.background) {
-              state.lookAt.targetX = state.eyes.targetX * 0.48;
-              state.lookAt.targetY = state.eyes.targetY * 0.32;
+            if (focus && !state.isDragging) {
+              const strength = focus.background ? 0.48 : state.presence?.pet || state.presence?.reaction ? 0 : 0.18;
+              state.lookAt.targetX = state.eyes.targetX * strength;
+              state.lookAt.targetY = state.eyes.targetY * strength * 0.65;
             }
             if (!enabled) state.lookAt.targetX = state.lookAt.targetY = 0;
             stepFollow(state.eyes, delta, focus && focus.until > now ? 34 : 12);

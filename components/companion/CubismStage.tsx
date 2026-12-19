@@ -2,7 +2,7 @@
 
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { CompanionCharacter } from '@/lib/companion/catalog';
-import { advanceAttention, createAttention } from '@/lib/companion/presence.mjs';
+import { advanceAttention, advanceGaze, createAttention } from '@/lib/companion/presence.mjs';
 import { ensureCubismRuntime } from '@/lib/companion/cubism-loader';
 import type { FramingMode, StageHandle, StageProps, StageSnapshot } from './CompanionStage';
 
@@ -200,6 +200,7 @@ export const CubismStage = forwardRef<StageHandle, StageProps>(function CubismSt
         });
 
         const attention = createAttention();
+        const eyes = { x: 0, y: 0 };
         const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
         const core = model.internalModel.coreModel;
         const applyAttention = (id: string, offset: number, center = 0) => {
@@ -213,10 +214,17 @@ export const CubismStage = forwardRef<StageHandle, StageProps>(function CubismSt
           const isSpeaking = options.current.speaking || Date.now() < manualSpeakUntilRef.current;
           const now = performance.now();
           const settings = options.current;
-          const available = settings.idlePresence && settings.playing && !isSpeaking
-            && !backgroundFocus.current && !reduced?.matches && !document.hidden;
-          advanceAttention(attention, Math.min((now - lastFrame) / 1000, 0.05), now / 1000,
-            settings.presenceSignals, available, settings.autoBlink, applyAttention);
+          const enabled = settings.idlePresence && settings.playing && !reduced?.matches && !document.hidden;
+          const available = enabled && !isSpeaking && !backgroundFocus.current;
+          const dt = Math.min((now - lastFrame) / 1000, 0.05);
+          advanceAttention(attention, dt, now / 1000, settings.presenceSignals,
+            available, settings.autoBlink, applyAttention, enabled, isSpeaking);
+          // Pixi drives eyes and head from one smoothed value. Let the eyes lead
+          // towards the same target without adding a second rotation to the neck.
+          const focus = model.internalModel.focusController;
+          if (settings.lookAt !== false && !reduced?.matches) {
+            advanceGaze(eyes, focus, dt, applyAttention);
+          }
           lastFrame = now;
           const paramId = character.id === 'mao' ? 'ParamA' : 'ParamMouthOpenY';
           try {
