@@ -122,21 +122,25 @@ export function applyLookAt(
     man?: { parameters: { id: string; min: number; max: number }[] };
   },
   look: { currentX: number; currentY: number },
-  weight = 1
+  weight = 1,
+  eyes = look
 ) {
+  const influence = eyes === look ? 0 : Math.min(1, 2 * Math.hypot(look.currentX, look.currentY));
   if (weight <= 0.001) return;
   const setOffset = (id: string, offset: number) => {
     const idx = model.paramIndex.get(id);
     if (idx === undefined) return;
     const current = model.params[idx];
     const meta = model.man?.parameters[idx];
-    let next = current + offset * weight;
+    // Fade competing idle angles only as the drag gains strength.
+    const yieldWeight = id.startsWith('ParamEyeBall') ? 0 : influence * 0.72;
+    let next = current * (1 - yieldWeight) + offset * weight;
     if (meta) next = Math.max(meta.min, Math.min(meta.max, next));
     model.setParameter(id, next);
   };
 
-  setOffset('ParamEyeBallX', look.currentX * 0.75);
-  setOffset('ParamEyeBallY', look.currentY * 0.75);
+  setOffset('ParamEyeBallX', eyes.currentX * 0.75);
+  setOffset('ParamEyeBallY', eyes.currentY * 0.75);
   setOffset('ParamAngleX', look.currentX * 18);
   setOffset('ParamAngleY', look.currentY * 13);
   setOffset('ParamAngleZ', -look.currentX * 4.5);

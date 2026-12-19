@@ -15,8 +15,9 @@ import {
   type LookAtState,
 } from '@/lib/companion/motion';
 import { PhysicsPlayer, type CompanionPhysics } from '@/lib/companion/physics';
-import { hitCharacter } from '@/lib/companion/touch-hit.mjs';
-import { sampleTouchFeedback, TOUCH_DRAG_SLOP } from '@/lib/companion/touch-feedback.mjs';
+import { createPresence, advancePresence, react as reactToContact } from '@/lib/companion/presence.mjs';
+import { hitCharacter, contactAt, eyeLocator } from '@/lib/companion/touch-hit.mjs';
+import { sampleTouchFeedback, dragTarget, stepFollow, TOUCH_DRAG_SLOP } from '@/lib/companion/touch-feedback.mjs';
 
 export type FramingMode = 'auto' | 'closeup' | 'half' | 'full';
 export type TouchRegion = 'head' | 'face' | 'body';
@@ -26,6 +27,19 @@ export interface StageSnapshot {
   duration: number;
   fps: number;
   meshes: number;
+}
+
+export interface TouchContact {
+  area: string;
+  region: TouchRegion;
+  side: number;
+  lift: number;
+}
+
+interface Attention {
+  x: number;
+  y: number;
+  until: number;
 }
 
 export interface StageHandle {
@@ -38,7 +52,10 @@ export interface StageHandle {
   setParameter(id: string, value: number): void;
   getParameter(id: string): number | undefined;
   hitTest?(clientX: number, clientY: number): TouchRegion | null;
-  touch?(region: TouchRegion, side?: number, strength?: number): void;
+  contact?(x: number, y: number): TouchContact | null;
+  follow?(x: number, y: number, duration: number, dx?: number, dy?: number): void;
+  reactToTouch?(area: string, side: number, mood: string, combo: number, hold: boolean): void;
+  touch?(region: TouchRegion, side?: number, strength?: number, lift?: number): void;
 }
 
 export interface StageProps {
@@ -53,6 +70,8 @@ export interface StageProps {
   framingMode?: FramingMode;
   autoBlink: boolean;
   lookAt?: boolean;
+  sceneGestures?: boolean;
+  idlePresence?: boolean;
   speaking?: boolean;
   customMotion?: CompanionMotion | null;
   seekTime?: number;
@@ -161,6 +180,10 @@ interface StageRuntime {
   blendProgress: number;
   lookAt: LookAtState;
   isDragging?: boolean;
+  eyes: LookAtState;
+  attention?: Attention;
+  presence?: ReturnType<typeof createPresence>;
+  contact?: StageHandle['contact'];
   speakingTime: number;
   mouthOpen: number;
   manualSpeakUntil: number;
@@ -169,7 +192,7 @@ interface StageRuntime {
   cameraHalfHeight?: number;
   cameraCenterY?: number;
   hitTest?: (clientX: number, clientY: number) => TouchRegion | null;
-  touchPulse?: { age: number; region: TouchRegion; side: number; strength: number };
+  touchPulse?: { age: number; region: TouchRegion; side: number; lift: number; strength: number };
 }
 
 const resourceJsonCache = new Map<string, any>();
@@ -263,6 +286,7 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
     blendDuration: 0.45,
     blendProgress: 1,
     lookAt: createLookAtState(),
+    eyes: createLookAtState(),
     speakingTime: 0,
     mouthOpen: 0,
     manualSpeakUntil: -Infinity,
@@ -325,9 +349,28 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
     hitTest(clientX: number, clientY: number) {
       return runtime.current.hitTest?.(clientX, clientY) ?? null;
     },
-    touch(region: TouchRegion, side = 1, strength = 1) {
+    contact(x, y) {
+      return runtime.current.contact?.(x, y) ?? null;
+    },
+    follow(x, y, duration, dx, dy) {
+      const state = runtime.current;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (!rect?.width || !rect.height) return;
+      state.attention = duration > 0 ? {
+        x: (x - rect.left) / rect.width, y: (y - rect.top) / rect.height,
+        until: performance.now() + duration,
+      } : undefined;
+      state.isDragging = dx !== undefined;
+      if (state.isDragging) state.touchPulse = undefined;
+      Object.assign(state.lookAt, dragTarget(dx ?? 0, dy ?? 0, rect.width, rect.height));
+    },
+    reactToTouch(area, side, mood, combo, hold) {
+      const state = runtime.current;
+      if (state.presence && !state.isDragging) reactToContact(state.presence, area, side, mood, combo, hold);
+    },
+    touch(region: TouchRegion, side = 1, strength = 1, lift = -1) {
       if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-      runtime.current.touchPulse = { age: 0, region, side, strength: Math.min(1.4, strength) };
+      runtime.current.touchPulse = { age: 0, region, side, lift, strength: Math.min(1.4, strength) };
     },
   }), []);
 
@@ -497,11 +540,14 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
       }
     };
 
-    canvas.addEventListener('pointerdown', onPointerDown, { passive: true });
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
-    window.addEventListener('pointerup', onPointerUp, { passive: true });
-    window.addEventListener('pointercancel', onPointerUp, { passive: true });
-    window.addEventListener('blur', onPointerUp);
+    // The companion scene already owns pointer capture, hold and drag classification.
+    if (!options.current.sceneGestures) {
+      canvas.addEventListener('pointerdown', onPointerDown, { passive: true });
+      window.addEventListener('pointermove', onPointerMove, { passive: true });
+      window.addEventListener('pointerup', onPointerUp, { passive: true });
+      window.addEventListener('pointercancel', onPointerUp, { passive: true });
+      window.addEventListener('blur', onPointerUp);
+    }
 
     const resize = () => {
       const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
@@ -567,7 +613,17 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
       const projection = new Float32Array(16);
       projection[10] = projection[15] = 1;
       const hitProjection = new Float32Array(16);
+      if (options.current.sceneGestures) runtime.current.presence = createPresence(character.id);
+      const locateEyes = eyeLocator(character.id, model.man.art_meshes, bounds);
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+      runtime.current.contact = (clientX, clientY) => {
+        const rect = canvas.getBoundingClientRect();
+        if (!active || !rect.width || !rect.height) return null;
+        const point = { x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height };
+        return contactAt(point, hitProjection, bounds, model!.man.art_meshes, locateEyes()) as TouchContact | null;
+      };
       runtime.current.hitTest = (clientX, clientY) => {
+        if (options.current.sceneGestures) return runtime.current.contact?.(clientX, clientY)?.region ?? null;
         const rect = canvas.getBoundingClientRect();
         if (!active || !rect.width || !rect.height) return null;
         return hitCharacter({ x: (clientX - rect.left) / rect.width, y: (clientY - rect.top) / rect.height }, hitProjection, bounds, model!.man.art_meshes);
@@ -624,15 +680,22 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
               state.blendSnapshot = null;
             }
           }
-          // 待机自然眨眼检测（每 4.5 秒自动自然眨眼一次）
-          if (settings.autoBlink && state.blink.phase === 'idle') {
-            if (state.elapsed - state.lastAutoBlinkAt > 4.5) {
-              state.lastAutoBlinkAt = state.elapsed;
-              triggerBlink(state.blink);
-            }
+          const isSpeaking = Boolean(settings.speaking || (settings.speaking !== false && now < state.manualSpeakUntil));
+          if (state.presence && !reduced?.matches) {
+            const shouldBlink = advancePresence(state.presence, model, delta, {
+              idle: settings.idlePresence && settings.playing,
+              focused: state.attention?.until > now,
+              speaking: isSpeaking,
+              dragging: state.isDragging,
+              blink: settings.autoBlink,
+              blinking: state.blink.phase !== 'idle',
+            });
+            if (shouldBlink) triggerBlink(state.blink);
+          } else if (settings.autoBlink && state.blink.phase === 'idle' && state.elapsed - state.lastAutoBlinkAt > 4.5) {
+            state.lastAutoBlinkAt = state.elapsed;
+            triggerBlink(state.blink);
           }
 
-          // 眨眼状态机：支持单次触碰快速眨眼、高速连击无缝队列眨眼、眼弯月牙微表情联动
           const blinkOpenness = updateBlink(state.blink, delta);
 
           if (blinkOpenness < 0.999) {
@@ -646,7 +709,6 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
           if (settings.speaking === false) {
             state.manualSpeakUntil = -Infinity;
           }
-          const isSpeaking = Boolean(settings.speaking || (now < state.manualSpeakUntil));
           if (isSpeaking) {
             state.speakingTime += delta;
             const t = state.speakingTime;
@@ -672,7 +734,23 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
             }
           }
           const lookSpeed = state.isDragging ? 16.0 : 8.5;
-          if (settings.lookAt !== false) {
+          if (settings.sceneGestures) {
+            const focus = state.attention;
+            const enabled = settings.lookAt !== false && !reduced?.matches;
+            if (enabled && focus && focus.until > now && hitProjection[0]) {
+              const eyes = locateEyes();
+              const eyeX = (1 + hitProjection[0] * eyes.x + hitProjection[12]) / 2;
+              const eyeY = (1 - hitProjection[5] * eyes.y - hitProjection[13]) / 2;
+              state.eyes.targetX = Math.tanh((focus.x - eyeX) * 3);
+              state.eyes.targetY = Math.tanh((eyeY - focus.y) * 3);
+            } else {
+              state.eyes.targetX = state.eyes.targetY = 0;
+            }
+            if (!enabled) state.lookAt.targetX = state.lookAt.targetY = 0;
+            stepFollow(state.eyes, delta, focus && focus.until > now ? 34 : 12);
+            stepFollow(state.lookAt, delta, state.isDragging ? 23 : 12);
+            applyLookAt(model, state.lookAt, 1, state.eyes);
+          } else if (settings.lookAt !== false) {
             advanceLookAt(state.lookAt, delta, lookSpeed);
             applyLookAt(model, state.lookAt);
           } else {
@@ -684,7 +762,7 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
             }
           }
           if (state.touchPulse) {
-            const pulse = sampleTouchFeedback(state.touchPulse.age, state.touchPulse.region, state.touchPulse.strength, state.touchPulse.side);
+            const pulse = sampleTouchFeedback(state.touchPulse.age, state.touchPulse.region, state.touchPulse.strength, state.touchPulse.side, state.touchPulse.lift);
             state.touchPulse.age += delta;
             if (!pulse) state.touchPulse = undefined;
             else for (const [id, amount] of Object.entries(pulse)) {
@@ -848,6 +926,7 @@ const KoroStage = forwardRef<StageHandle, StageProps>(function KoroStage(props, 
       window.removeEventListener('blur', onPointerUp);
       runtime.current.model = null;
       runtime.current.hitTest = undefined;
+      runtime.current.contact = undefined;
       if (model) model.dispose();
       else textures.forEach(texture => gl.deleteTexture(texture));
       if (!canvas.isConnected) gl.getExtension('WEBGL_lose_context')?.loseContext();

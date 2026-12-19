@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Brain, Check, ChevronDown, ChevronRight, ChevronUp, Eye, LayoutGrid, Loader2, MessageCircle, Mic, MicOff, Pause, PhoneCall, Play, RotateCcw, SendHorizonal, Settings, Shirt, Sliders, Smile, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
-import CompanionStage, { type FramingMode, type StageHandle, type StageSnapshot, type TouchRegion } from './CompanionStage';
+import CompanionStage, { type FramingMode, type StageHandle, type StageSnapshot, type TouchContact, type TouchRegion } from './CompanionStage';
 import CallOverlay from './CallOverlay';
 import { useCompanionCall } from './useCompanionCall';
 import { VoiceRecognitionManager } from '@/lib/companion/call-audio';
@@ -18,7 +18,7 @@ import { primeChatAudio } from '@/lib/companion/chat-audio';
 import { tts } from '@/lib/client/api';
 import { cleanMarkdownForTTS } from '@/lib/tts/markdown-cleaner';
 import MessageReasoning from '@/components/chat/MessageReasoning';
-import { TOUCH_DRAG_SLOP, TOUCH_HOLD_MS, TOUCH_VOICE_GAP_MS, TOUCH_COMBO_MS } from '@/lib/companion/touch-feedback.mjs';
+import { pickIdle, startsDrag, touchMood, TOUCH_DRAG_SLOP, TOUCH_HOLD_MS, TOUCH_VOICE_GAP_MS, TOUCH_COMBO_MS } from '@/lib/companion/touch-feedback.mjs';
 
 interface CompanionDisplayMessage {
   id: string;
@@ -30,12 +30,6 @@ interface CompanionDisplayMessage {
 
 function getInitialMotion(charId: string): string {
   return getCompanionBehavior(charId).initialMotion;
-}
-
-function getRandomIdleMotion(charId: string, currentMotionId: string): string {
-  const pool = getCompanionBehavior(charId).idlePool;
-  const candidates = pool.filter(id => id !== currentMotionId);
-  return candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
 }
 
 function releaseAudio(audio: HTMLAudioElement) {
@@ -264,6 +258,8 @@ function CompanionSession({
     holdFiredRef.current = false;
     pressVisualRef.current = false;
     setPressPoint(null);
+    contactRef.current = null;
+    visualRef.current = { lastReactionAt: -Infinity, counts: new Map() };
     setCurrentSkinId(skin.id);
     onCompanionSkinChange?.(skin);
     if (typeof window !== 'undefined') {
@@ -417,6 +413,9 @@ function CompanionSession({
   const tapBubbleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTapTimeRef = useRef<number>(0);
   const lastTouchRegionRef = useRef<TouchRegion>('body');
+  const sceneGestures = ['nari', 'yume'].includes(character.id);
+  const contactRef = useRef<TouchContact | null>(null);
+  const visualRef = useRef({ lastReactionAt: -Infinity, counts: new Map<string, number>() });
   const lastTouchSideRef = useRef(1);
   const lastTouchVoiceAtRef = useRef(-Infinity);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -666,7 +665,7 @@ function CompanionSession({
   };
 
   const touchVisual = (region: TouchRegion, strength = 1) => {
-    stage.current?.touch?.(region, lastTouchSideRef.current, strength);
+    stage.current?.touch?.(region, lastTouchSideRef.current, strength, contactRef.current?.lift);
   };
 
   const fireHold = () => {
@@ -680,14 +679,17 @@ function CompanionSession({
     lastTapTimeRef.current = 0;
     setPressPoint(point => point ? { ...point, held: true } : null);
     touchVisual(lastTouchRegionRef.current, 0.6);
-    speakTouchIfAllowed(1, true);
+    respondToTouch(1, true);
   };
 
   const handleScenePointerDown = (e: React.PointerEvent) => {
     if (!usable || dragStartRef.current || e.isPrimary === false || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const target = e.target as HTMLCanvasElement | null;
     if (!target?.matches?.('canvas.companion-canvas')) return;
-    const region = stage.current?.hitTest ? stage.current.hitTest(e.clientX, e.clientY) : 'body';
+    contactRef.current = sceneGestures ? stage.current?.contact?.(e.clientX, e.clientY) ?? null : null;
+    const region = sceneGestures && stage.current?.contact
+      ? contactRef.current?.region ?? null
+      : stage.current?.hitTest ? stage.current.hitTest(e.clientX, e.clientY) : 'body';
     pointerHitRef.current = region !== null;
     if (['nari', 'yume'].includes(character.id) && !region) return;
     try {
@@ -705,7 +707,9 @@ function CompanionSession({
     if (['nari', 'yume'].includes(character.id) && region) {
       lastTouchRegionRef.current = region;
       const canvasRect = target.getBoundingClientRect();
-      lastTouchSideRef.current = e.clientX < canvasRect.left + canvasRect.width / 2 ? 1 : -1;
+      lastDragEndRef.current = lastHoldEndRef.current = -Infinity;
+      lastTouchSideRef.current = contactRef.current?.side ?? (e.clientX < canvasRect.left + canvasRect.width / 2 ? 1 : -1);
+      stage.current?.follow?.(e.clientX, e.clientY, Infinity);
       touchVisual(region);
       pressVisualRef.current = true;
       const rect = e.currentTarget.getBoundingClientRect();
@@ -715,18 +719,28 @@ function CompanionSession({
   };
 
   const handleScenePointerMove = (e: React.PointerEvent) => {
-    if (!dragStartRef.current || dragStartRef.current.pointerId !== e.pointerId) return;
+    if (!dragStartRef.current) {
+      if (sceneGestures && usable && e.isPrimary && e.pointerType !== 'touch' && !e.buttons) {
+        stage.current?.follow?.(e.clientX, e.clientY, 4500);
+      }
+      return;
+    }
+    if (dragStartRef.current.pointerId !== e.pointerId) return;
     pointerLocationRef.current = { x: e.clientX, y: e.clientY };
     const dist = Math.hypot(e.clientX - dragStartRef.current.x, e.clientY - dragStartRef.current.y);
     dragDistanceRef.current = Math.max(dragDistanceRef.current, dist);
-    const slop = ['nari', 'yume'].includes(character.id) ? TOUCH_DRAG_SLOP : 6;
-    if (dist < slop && !isDraggingGazeRef.current) return;
-    isDraggingGazeRef.current = true;
-    if (holdTimerRef.current) clearSessionTimeout(holdTimerRef.current);
-    holdTimerRef.current = null;
-    setPressPoint(null);
-
     const now = Date.now();
+    const engage = sceneGestures ? startsDrag(dist, now - dragStartTimeRef.current) : dist >= 6;
+    if (!isDraggingGazeRef.current) {
+      if (!engage) return;
+      isDraggingGazeRef.current = true;
+      if (holdTimerRef.current) clearSessionTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+      setPressPoint(null);
+    }
+    if (sceneGestures) stage.current?.follow?.(e.clientX, e.clientY, Infinity,
+      e.clientX - dragStartRef.current.x, e.clientY - dragStartRef.current.y);
+
     const last = lastDragParticleRef.current;
     if (last && (now - last.time < 60 || Math.hypot(e.clientX - last.x, e.clientY - last.y) < 10)) return;
     const rect = e.currentTarget.getBoundingClientRect();
@@ -744,6 +758,10 @@ function CompanionSession({
     if (!dragStartRef.current || (e && dragStartRef.current.pointerId !== e.pointerId)) return;
     const now = Date.now();
     const wasDragging = isDraggingGazeRef.current;
+    if (sceneGestures) {
+      const linger = e?.type === 'pointerup' ? (e.pointerType === 'touch' ? 1400 : 4500) : 0;
+      stage.current?.follow?.(e?.clientX ?? 0, e?.clientY ?? 0, linger);
+    }
     const dragDuration = now - dragStartTimeRef.current;
     const dragDist = dragDistanceRef.current;
     if (holdTimerRef.current) clearSessionTimeout(holdTimerRef.current);
@@ -771,9 +789,10 @@ function CompanionSession({
       lastDragEndRef.current = now;
 
       const modernTouch = ['nari', 'yume'].includes(character.id);
-      if (e?.type === 'pointerup' && dragDuration >= (modernTouch ? 150 : 350) && dragDist >= (modernTouch ? TOUCH_DRAG_SLOP : 30)) {
+      if (!wasHolding && e?.type === 'pointerup' && dragDuration >= (modernTouch ? 150 : 350) && dragDist >= (modernTouch ? TOUCH_DRAG_SLOP : 30)) {
         // 拖拽语音保护防连刷：至少间隔 3.5 秒且当前未在播放语音
         if (now - lastDragVoiceTimeRef.current > 3500 && !isPlayingVoiceRef.current && !isStreaming
+          && !chatAbortControllerRef.current && callPhase === 'idle'
           && (!modernTouch || now - lastTouchVoiceAtRef.current >= TOUCH_VOICE_GAP_MS)) {
           lastDragVoiceTimeRef.current = now;
           if (modernTouch) lastTouchVoiceAtRef.current = now;
@@ -785,6 +804,7 @@ function CompanionSession({
 
   useEffect(() => {
     const cancelDrag = () => {
+      stage.current?.follow?.(0, 0, 0);
       dragStartRef.current = null;
       lastDragParticleRef.current = null;
       isDraggingGazeRef.current = false;
@@ -801,11 +821,13 @@ function CompanionSession({
   }, []);
 
   // 待机动作自然轮巡：当一个待机动作结束时，平滑过渡到下一个自然待机动作
+  const recentIdle = useRef<string[]>([]);
   const handleMotionEnded = () => {
     if (autoIdle) {
       if (isTransitioningMotionRef.current) return;
       isTransitioningMotionRef.current = true;
-      const nextId = getRandomIdleMotion(character.id, motionId);
+      const nextId = pickIdle(behavior.idlePool, motionId, recentIdle.current);
+      if (sceneGestures) recentIdle.current = [motionId, ...recentIdle.current].slice(0, 4);
       setMotionId(nextId);
       setPlaying(true);
       setSessionTimeout(() => {
@@ -817,20 +839,7 @@ function CompanionSession({
   };
 
   // 核心语音播放通道（驱动口型、字幕气泡与动作表情联动）
-  const playVoice = (
-    line: VoiceLine,
-    options?: {
-      targetMotionId?: string;
-      targetExpression?: string;
-      combo?: number;
-      isTap?: boolean;
-      isStartup?: boolean;
-    }
-  ) => {
-    if (chatAbortControllerRef.current || currentAudioRef.current === chatAudioRef.current && currentAudioRef.current) stopPlayback();
-    const now = Date.now();
-    const fallbackDuration = (line.seconds ?? Math.max(1.8, line.text.length * 0.16)) * 1000;
-
+  const playVisual = (options: { targetMotionId?: string; targetExpression?: string }) => {
     // 动作与表情联动
     if (options?.targetMotionId) {
       if (interactionContextRef.current.motionId === options.targetMotionId) stage.current?.restart();
@@ -848,6 +857,23 @@ function CompanionSession({
         }, 3200);
       }
     }
+  };
+
+  const playVoice = (
+    line: VoiceLine,
+    options?: {
+      targetMotionId?: string;
+      targetExpression?: string;
+      combo?: number;
+      isTap?: boolean;
+      isStartup?: boolean;
+    }
+  ) => {
+    if (chatAbortControllerRef.current || currentAudioRef.current === chatAudioRef.current && currentAudioRef.current) stopPlayback();
+    const now = Date.now();
+    const fallbackDuration = (line.seconds ?? Math.max(1.8, line.text.length * 0.16)) * 1000;
+
+    if (options) playVisual(options);
 
     // 弹出舞台台词字幕并联动发音（保持独立互动，不污染正常聊天流）
     if (tapBubbleTimerRef.current) clearSessionTimeout(tapBubbleTimerRef.current);
@@ -993,6 +1019,10 @@ function CompanionSession({
     } else {
       line = getRandomDragLine(character.id);
     }
+    if (sceneGestures) {
+      playVoice(line);
+      return;
+    }
     const { targetMotionId, targetExpression } = behavior.getDragReaction(character, line);
     playVoice(line, { targetMotionId, targetExpression });
   };
@@ -1090,31 +1120,34 @@ function CompanionSession({
       const reaction = behavior.getRandomTapReaction(character, tapExpression);
       targetExpression = reaction.targetExpression || '';
       targetMotionId = reaction.targetMotionId || '';
-      if (['nari', 'yume'].includes(character.id)) {
-        const regionReaction = getCompanionReplyReaction(character, lastTouchRegionRef.current === 'head' ? 'happy' : lastTouchRegionRef.current === 'face' ? 'shy' : 'surprised');
-        targetExpression = regionReaction.expressionId;
-        targetMotionId = regionReaction.motionId || targetMotionId;
-      }
     }
 
     lastTapLineTextRef.current = line.text;
-    playVoice(line, { targetMotionId, targetExpression, combo, isTap: !hold && !['nari', 'yume'].includes(character.id) });
+    playVoice(line, sceneGestures ? { combo } : { targetMotionId, targetExpression, combo, isTap: !hold });
     if (combo < 5) prepareTapVoice(kind);
   };
 
-  const speakTouchIfAllowed = (combo: number, hold = false) => {
+  const respondToTouch = (combo: number, hold = false) => {
     const now = Date.now();
-    if (!interactionContextRef.current.usable || isPlayingVoiceRef.current || interactionContextRef.current.isStreaming || chatAbortControllerRef.current || interactionContextRef.current.callPhase !== 'idle'
-      || now < exhaustedUntilRef.current || now - lastTouchVoiceAtRef.current < TOUCH_VOICE_GAP_MS) return;
+    const context = interactionContextRef.current;
+    if (!context.usable || context.isStreaming || chatAbortControllerRef.current || context.callPhase !== 'idle'
+      || now < exhaustedUntilRef.current) return;
+
+    // Keep the authored clip and chat expression running under the touch pose.
+    const visual = visualRef.current;
+    if ((hold || now - visual.lastReactionAt >= 160) && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      const area = contactRef.current?.area ?? lastTouchRegionRef.current;
+      const index = visual.counts.get(area) ?? 0;
+      const mood = hold ? 'calm' : touchMood(area, index, lastTouchRegionRef.current);
+      if (!hold) visual.counts.set(area, (index + 1) % 3);
+      visual.lastReactionAt = now;
+      stage.current?.reactToTouch?.(area, lastTouchSideRef.current, mood, combo, hold);
+    }
+    if (isPlayingVoiceRef.current || now - lastTouchVoiceAtRef.current < TOUCH_VOICE_GAP_MS) return;
     lastTouchVoiceAtRef.current = now;
     playTapVoice(combo, hold);
   };
 
-  // 角色点击触碰交互：
-  // 1. 每点一次即刻触发心动微粒子反馈 (❤️ / 🌸 / ✨)
-  // 2. 眼睛按照模型自身动作与待机节奏自然眨眼，绝不随点击暴力快速眨眼
-  // 3. 播放语音中做禁用不要覆盖，只累计点击次数
-  // 4. 语音播放完了，若仍在连击，紧接着播放连击语音
   const handleCharacterTap = (e: React.MouseEvent) => {
     const target = e.target as Element;
     const isCanvasTarget = target.matches('canvas.companion-canvas');
@@ -1124,15 +1157,17 @@ function CompanionSession({
       || target === e.currentTarget
       || Boolean(target.closest?.('.companion-scene-backdrop'));
     if (!usable || (!isCanvasTarget && !isSceneBackground)) return;
-    if (['nari', 'yume'].includes(character.id)) {
-      // 模型命中区域使用分区反馈；背景点击使用普通的身体区域反馈。
-      const region = isSceneBackground
-        ? 'body'
-        : (stage.current?.hitTest ? stage.current.hitTest(e.clientX, e.clientY) : 'body');
-      if (!region) return;
-      lastTouchRegionRef.current = region;
-      const rect = (isCanvasTarget ? target : e.currentTarget).getBoundingClientRect();
-      lastTouchSideRef.current = e.clientX < rect.left + rect.width / 2 ? 1 : -1;
+    if (sceneGestures) {
+      if (isSceneBackground) return;
+      // Retain the original contact even when recoil moved the mesh before click.
+      if (!pressVisualRef.current) {
+        contactRef.current = stage.current?.contact?.(e.clientX, e.clientY) ?? null;
+        const region = contactRef.current?.region ?? (stage.current?.hitTest
+          ? stage.current.hitTest(e.clientX, e.clientY) : 'body');
+        if (!region) return;
+        lastTouchRegionRef.current = region;
+        lastTouchSideRef.current = contactRef.current?.side ?? 1;
+      }
     }
     if (isSceneBackground) pointerHitRef.current = null;
     if (Date.now() - lastHoldEndRef.current < 400) return;
@@ -1174,7 +1209,7 @@ function CompanionSession({
     comboCountRef.current = combo;
     lastTapTimeRef.current = now;
     if (modernTouch) {
-      speakTouchIfAllowed(combo);
+      respondToTouch(combo);
       return;
     }
 
@@ -1482,6 +1517,8 @@ function CompanionSession({
             focusOffsetY={focusOffsetY}
             framingMode={callPhase === 'dialing' || callPhase === 'answering' || callPhase === 'connected' ? 'half' : framingMode}
             autoBlink={autoBlink}
+            sceneGestures={sceneGestures}
+            idlePresence={autoIdle && !isStreaming && callPhase === 'idle'}
             lookAt={lookAt}
             speaking={isSpeaking || call.speaking}
             onReady={() => setReady(true)}
@@ -1873,7 +1910,7 @@ function CompanionSession({
                   <label><input type="checkbox" checked={autoIdle} onChange={event => setAutoIdle(event.target.checked)} />动态待机轮巡</label>
                   <label><input type="checkbox" checked={loop} disabled={autoIdle} onChange={event => setLoop(event.target.checked)} />单动作循环</label>
                   <label><input type="checkbox" checked={autoBlink} onChange={event => setAutoBlink(event.target.checked)} />自然眨眼</label>
-                  <label><input type="checkbox" checked={lookAt} onChange={event => setLookAt(event.target.checked)} />按住拖动视线跟随</label>
+                  <label><input type="checkbox" checked={lookAt} onChange={event => setLookAt(event.target.checked)} />{sceneGestures ? '视线跟随与拖动转头' : '按住拖动视线跟随'}</label>
                 </div>
               </section>
 
@@ -2074,7 +2111,7 @@ function CompanionSession({
               <label><input type="checkbox" checked={autoIdle} onChange={event => setAutoIdle(event.target.checked)} />动态待机轮巡</label>
               <label><input type="checkbox" checked={loop} disabled={autoIdle} onChange={event => setLoop(event.target.checked)} />单动作循环</label>
               <label><input type="checkbox" checked={autoBlink} onChange={event => setAutoBlink(event.target.checked)} />自然眨眼</label>
-              <label><input type="checkbox" checked={lookAt} onChange={event => setLookAt(event.target.checked)} />按住拖动视线跟随</label>
+              <label><input type="checkbox" checked={lookAt} onChange={event => setLookAt(event.target.checked)} />{sceneGestures ? '视线跟随与拖动转头' : '按住拖动视线跟随'}</label>
             </div>
           </section>
 
