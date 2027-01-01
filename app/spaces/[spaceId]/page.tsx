@@ -1,6 +1,6 @@
 'use client';
 
-import { replyQueueProgress } from '@/lib/space/reply-queue.mjs';
+import { continuingSpaceMember, replyQueueProgress, spaceReplyKind } from '@/lib/space/reply-queue.mjs';
 import { startSerialPolling } from '@/lib/space/serial-polling.mjs';
 import { compactActivityEvents } from '@/lib/space/activity-events.mjs';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -1829,28 +1829,9 @@ export default function SpaceDetailPage() {
       if (isAllMembersRequested && memberAgents.length >= 1) {
         targets = memberAgents;
       }
-      // 上下文连续对话粘性 (Speaker Continuity): 当用户未指定对象、未呼叫协调者、未呼叫全员时，
-      // 如果上一轮是单个成员发言（非协调者、非多人广播、非讨论/接力总结），自动延续由该成员继续回应。
       if (!coordinatorRequested && targets.length === 0 && !isAllMembersRequested) {
-        for (let i = currentHistory.length - 2; i >= 0; i -= 1) {
-          const item = currentHistory[i];
-          if (item.role === 'assistant') {
-            if (item.speakerAgentId && item.speakerAgentId !== coordinatorAgent.id) {
-              const prevItem = i > 0 ? currentHistory[i - 1] : null;
-              const nextItem = i < currentHistory.length - 2 ? currentHistory[i + 1] : null;
-              const isMultiTurn =
-                (prevItem?.role === 'assistant' && prevItem.speakerAgentId !== item.speakerAgentId) ||
-                (nextItem?.role === 'assistant' && nextItem.speakerAgentId !== item.speakerAgentId);
-              if (!isMultiTurn || item.attachments?.some(a => a.type === 'relay_handoff' && a.awaitingUser)) {
-                const found = memberAgents.find((agent) => agent.id === item.speakerAgentId);
-                if (found) {
-                  targets = [found];
-                }
-              }
-            }
-            break;
-          }
-        }
+        const member = continuingSpaceMember(currentHistory, memberAgents, coordinatorAgent.id);
+        if (member) targets = [member];
       }
       // 用户未指定协调者、且非全员广播时允许伙伴间受控接力互聊
       const allowPeerMentionRelay = !coordinatorRequested && !isAllMembersRequested;
@@ -1919,6 +1900,7 @@ export default function SpaceDetailPage() {
             role: message.role,
             content: message.content,
             speakerAgentId: message.speakerAgentId,
+            replyKind: spaceReplyKind(message),
           })),
           targetAgentId: replyRequest.target?.id,
           interactionMode: replyRequest.interactionMode,

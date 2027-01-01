@@ -1415,7 +1415,7 @@ export async function streamSpaceMessage(data: {
   spaceId: string;
   message: string;
   deepThinking?: boolean;
-  history: { role: string; content: string; speakerAgentId?: string | null }[];
+  history: { role: string; content: string; speakerAgentId?: string | null; replyKind?: 'background' | 'awaiting_user' }[];
   targetAgentId?: string;
   interactionMode?: 'chat' | 'multi_reply' | 'coordinated_turn' | 'coordination_summary';
   coordinationScope?: {

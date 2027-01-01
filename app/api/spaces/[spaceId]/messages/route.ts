@@ -22,6 +22,7 @@ import { stripHistoryRetrievalNotices } from '@/lib/personal-assistant/retrieval
 import { createBilibiliAgentTools } from '@/lib/bilibili/agent-tools.mjs';
 import { createAgentGrowthTools } from '@/lib/agents/growth/agent-growth';
 import { askSpaceUser, closingHandoff, needsUserBeforeRelay, omitPendingHandoffs } from '@/lib/space/chat-turn-recipient.mjs';
+import { continuingSpaceMember } from '@/lib/space/reply-queue.mjs';
 import { collectChatCompletionStream, runToolLoop } from '@/lib/agents/runtime/tool-loop.mjs';
 import { withMessageReasoning } from '@/lib/chat/reasoning.mjs';
 import { normalizeTaskProposalSteps, taskProposalCapabilities, taskProposalNeedsClarification, taskProposalWithTurnNetworkAuthorization } from '@/lib/space/task-proposals';
@@ -724,37 +725,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ spa
       && (explicitImageRequest || professionalDeliverableNeedsTask(textMessage) || directAgentTaskNeedsProposal(textMessage))
     );
 
-    // 上下文连续对话粘性 (Speaker Continuity): 当无显式点名、无@协调者时，
-    // 若上一轮为单成员发言（非协调者、非多人多回复），优先延续由该成员接话
-    let stickyTarget: any = null;
-    if (!explicitTarget && !coordinatorMention && !mentionedTarget && !explicitImageRequest && Array.isArray(history)) {
-      for (let i = history.length - 1; i >= 0; i -= 1) {
-        const item = history[i];
-        if (item.role === 'assistant') {
-          if (item.speakerAgentId && item.speakerAgentId !== SPACE_COORDINATOR.id) {
-            const prevItem = i > 0 ? history[i - 1] : null;
-            const nextItem = i < history.length - 1 ? history[i + 1] : null;
-            const isMultiTurn =
-              (prevItem?.role === 'assistant' && prevItem.speakerAgentId !== item.speakerAgentId) ||
-              (nextItem?.role === 'assistant' && nextItem.speakerAgentId !== item.speakerAgentId);
-            if (!isMultiTurn) {
-              const matched = memberAgents.find((agent) => agent.id === item.speakerAgentId);
-              if (matched) {
-                stickyTarget = matched;
-              }
-            }
-          }
-          break;
-        }
-      }
-    }
-    const fallbackTarget = stickyTarget || SPACE_COORDINATOR;
+    const stickyTarget = !explicitTarget && !coordinatorMention && !mentionedTarget && !explicitImageRequest && Array.isArray(history)
+      ? continuingSpaceMember(history, contextAgents, SPACE_COORDINATOR.id)
+      : null;
     const targetAgent = explicitImageRequest || directAgentTask
       ? SPACE_COORDINATOR
       : (explicitTarget && allAgents.some((agent) => agent.id === explicitTarget.id) ? explicitTarget : null) ||
         coordinatorMention ||
         mentionedTarget ||
-        fallbackTarget;
+        stickyTarget || SPACE_COORDINATOR;
     const normalizedInteractionMode = ['multi_reply', 'coordinated_turn', 'coordination_summary'].includes(interactionMode)
       ? interactionMode
       : 'chat';
