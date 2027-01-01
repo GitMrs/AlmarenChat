@@ -93,7 +93,7 @@ export async function generateSpaceFollowUp(task: any) {
     space.instructions ? `空间规则：${space.instructions}` : '',
     runtime.promptContext, domain.context, work.context, runtime.agentPolicy({ agentId: agent.id, isCoordinator: agent.id === SPACE_COORDINATOR.id }),
     RESPONSE_GROUNDING_GUIDANCE, web.guidance,
-    '这是一次已经保存的自主跟进。不要等待用户再提问，直接完成本次核验并向用户汇报。先说变化或结论，再给必要证据，默认不超过600字。',
+    '这是一次已经保存的自主跟进。不要等待用户再提问，直接完成本次核验并向用户汇报。第一行先给出适合当前主题的明确结论，合约复查可用维持、转强、转弱、已失效或资料不足，其他主题不要套用这些词。随后只写相对上次的新增变化、证据和下一步；没有实质变化就明确说没有新的有效变化，默认不超过600字。',
     FOLLOW_UP_REVIEW_GUIDANCE, domain.guidance,
     domain.isCrypto ? '【阶段交接】本轮必须调用submit_crypto_follow_up_assessment。原条件满足时提交CANDIDATE，附本轮实际已收盘K线的起始毫秒时间、原观察价位与完整候选。系统立即调用其他成员审核，不要再安排一轮相同等待。15m回踩须晚于突破K线收盘，允许20基点浅回踩；证据不足用INSUFFICIENT_DATA，不得编造K线。费用与滑点按往返20基点作估算，必须披露为假设。WAITING才可续查；其他状态由系统结束本阶段并记录审核结果。' : '',
     task.watchEvent ? `【本轮由鹰眼提前唤醒】${formatFollowUpWatchEvent(task.watchEvent)}\n先核验原条件，不要把盘中穿越当作回踩确认；明确已满足、未满足或已失效，并说明下一步评估结果。` : '',
