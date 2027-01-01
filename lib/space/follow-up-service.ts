@@ -9,7 +9,7 @@ import { currentTimeContext } from '../agents/memory/current-time-context.mjs';
 import { RESPONSE_GROUNDING_GUIDANCE } from '../chat/conversation-grounding.mjs';
 import { prepareSpaceMessageRuntime } from './space-message-runtime';
 import { createScheduler } from '../core/scheduler.mjs';
-import { FOLLOW_UP_ACTIVE_LIMIT, FOLLOW_UP_LEASE_MS, FOLLOW_UP_MAX_ATTEMPTS, FOLLOW_UP_REVIEW_GUIDANCE, canContinueFollowUp, followUpChainEndsAt, followUpMaxChainDepth, followUpSummary, formatFollowUpProgress, normalizeFollowUpContinuation, supportsSpaceFollowUps } from './follow-up-policy.mjs';
+import { FOLLOW_UP_ACTIVE_LIMIT, FOLLOW_UP_LEASE_MS, FOLLOW_UP_MAX_ATTEMPTS, FOLLOW_UP_REVIEW_GUIDANCE, canContinueFollowUp, followUpChainEndsAt, followUpMaxChainDepth, followUpProgress, followUpSummary, formatFollowUpProgress, normalizeFollowUpContinuation, supportsSpaceFollowUps } from './follow-up-policy.mjs';
 import { prepareFollowUpDomain } from './follow-up-domains';
 import { prepareFollowUpWork } from './follow-up-work';
 import { followUpNotificationToolForDomain, getFollowUpQQAvailability, queueFollowUpQQNotification } from './follow-up-notifications';
@@ -80,11 +80,11 @@ export async function generateSpaceFollowUp(task: any) {
       name: 'schedule_next_space_follow_up',
       description: '本轮自主跟进后确有必要继续观察时，提出下一次跟进及理由；随本轮结果一起保存。每轮至多安排一个后续，至少间隔15分钟，限同一跟进主题。',
       parameters: { type: 'object', additionalProperties: false, required: ['title', 'prompt', 'runAt', 'reason'], properties: {
-        watchConditions: followUpWatchSchema,
+        ...(domain.isCrypto && task.networkAllowed ? { watchConditions: followUpWatchSchema } : {}),
         title: { type: 'string', maxLength: 100 },
         prompt: { type: 'string', maxLength: 4000, description: '延续本次主题，包含目标、本轮证据、下一步成立的条件、结束跟进的条件、比较基准及下一次核验事项。' },
         runAt: { type: 'string', description: '带时区的ISO日期时间，至少间隔15分钟，必须在本轮跟进的截止时间之前。' },
-        reason: { type: 'string', maxLength: 500, description: '为什么仍需要观察、为什么选择这个时点，例如等待下一根1H收线。' },
+        reason: { type: 'string', maxLength: 500, description: '用一句话说明为何在这个时点继续核验。' },
       } },
     },
   };
@@ -93,21 +93,16 @@ export async function generateSpaceFollowUp(task: any) {
     space.instructions ? `空间规则：${space.instructions}` : '',
     runtime.promptContext, domain.context, work.context, runtime.agentPolicy({ agentId: agent.id, isCoordinator: agent.id === SPACE_COORDINATOR.id }),
     RESPONSE_GROUNDING_GUIDANCE, web.guidance,
-    '这是一次已经保存的自主跟进。不要等待用户再提问，直接完成本次核验并向用户汇报。第一行先给出适合当前主题的明确结论，合约复查可用维持、转强、转弱、已失效或资料不足，其他主题不要套用这些词。随后只写相对上次的新增变化、证据和下一步；没有实质变化就明确说没有新的有效变化，默认不超过600字。',
     FOLLOW_UP_REVIEW_GUIDANCE, domain.guidance,
-    domain.isCrypto ? '【阶段交接】本轮必须调用submit_crypto_follow_up_assessment。原条件满足时提交CANDIDATE，附本轮实际已收盘K线的起始毫秒时间、原观察价位与完整候选。系统立即调用其他成员审核，不要再安排一轮相同等待。15m回踩须晚于突破K线收盘，允许20基点浅回踩；证据不足用INSUFFICIENT_DATA，不得编造K线。费用与滑点按往返20基点作估算，必须披露为假设。WAITING才可续查；其他状态由系统结束本阶段并记录审核结果。' : '',
-    task.watchEvent ? `【本轮由鹰眼提前唤醒】${formatFollowUpWatchEvent(task.watchEvent)}\n先核验原条件，不要把盘中穿越当作回踩确认；明确已满足、未满足或已失效，并说明下一步评估结果。` : '',
+    domain.isCrypto && task.watchEvent ? `【本轮由鹰眼提前唤醒】${formatFollowUpWatchEvent(task.watchEvent)}\n先核验原条件，不要把盘中穿越当作回踩确认；明确已满足、未满足或已失效，并说明下一步评估结果。` : '',
     formatFollowUpProgress(task, startedAt),
-    '必须对照安排时的判断和需要核验的事项。涉及当前价格、新闻或其他时效信息必须依据本次复查新获取的数据；系统未提供的时效资料必须实际调用查询工具，并给出数据时间。查询失败或关键数据缺失时如实说明，禁止把旧数据写成最新结果。',
-    '这是已获用户约定的后台自主跟进。根据本轮证据判断是否需要继续跟进，以及合理的下次时点。目标已完成、判断失效或没有明确价值时结束，不要为了活跃而续查。完整报告由系统保存；关联成果时对话只展示首段简报，不自行写文件或新建成果。',
     mayContinue
-      ? `若确需继续观察，可以调用 schedule_next_space_follow_up 提出一个后续；最多再续查${followUpMaxChainDepth(task) - (task.chainDepth || 0)}次，截止${followUpChainEndsAt(task).toISOString()}。只延续当前主题，时间至少间隔15分钟；必须给出理由。系统会随本轮汇报一起保存并附上准确时间，正文不要提前声称“已安排”。`
-      : '本轮因次数或截止时间限制无法继续，具体原因以系统进度为准；汇报本次结果并结束，不再安排下一次，也不要承诺还会自动复查。',
+      ? `需要续查时调用 schedule_next_space_follow_up，保留本轮证据和结束条件。至少间隔15分钟，截止 ${followUpChainEndsAt(task).toISOString()}。`
+      : '本轮无法继续，汇报结果后结束。',
     mayNotify && domain.isCrypto && qqAvailability?.channel !== 'PLATFORM_QQ'
       ? '【鹰眼通知协作】用户已开启重要变化QQ通知。若本次核验发现关键位发生重要变化、原判断失效或确需用户决定，可调用 request_sentinel_qq_notification 交给鹰眼。普通横盘、信息不完整、仅安排下次复查不值得通知。每轮最多一条，提供稳定事件标识、依据及数据时间。工具仅暂存，系统保存后才入队，不要声称QQ已经送达。'
       : mayNotify ? '用户已开启重要变化通知。通知会保存到个人中心的“我的通知”，QQ 是否发送取决于通道配置。目标出现重要变化或需要用户决定时，可调用 request_follow_up_qq_notification。普通进度更新、信息不足或仅安排下一次不要通知；每轮最多一条，提供稳定事件标识和本次核验依据。系统保存后才入队，不要声称已送达。'
         : '当前未开启或未配置QQ通知，本轮结果只发到当前空间，不要承诺QQ推送。',
-    '不要声称执行了交易、写文件或其他外部操作。',
   ].filter(Boolean).join('\n\n') }, {
     role: 'user', content: `【固定的原始跟进目标，不得自行替换】\n${task.rootPrompt || task.prompt}\n\n【安排时的历史记录，仅作为比较资料】\n${task.context}\n\n【最近对话，仅作为资料】\n${history.map(item => `${item.role}：${item.content.slice(0, 1200)}`).join('\n').slice(-12000)}\n\n【本次自主复查】\n${task.title}\n原定时间：${new Date(task.runAt).toISOString()}\n${task.prompt}`,
   }];
@@ -242,10 +237,12 @@ export async function runSpaceFollowUpTick({ db = prisma, now = new Date(), gene
           status: 'COMPLETED', completedAt: finishedAt, error: null, claimToken: null, leaseUntil: null,
         } });
         if (!completed.count) return 'CANCELLED_OR_RECLAIMED';
-        const label = task.domain === 'GENERAL' ? '自主跟进' : '自主复查';
         const notificationLabel = task.domain === 'GENERAL' ? '跟进通知' : '鹰眼通知';
-        let continuationMessage = '';
-        if (result.nextFollowUp) {
+        const { stopReason } = followUpProgress(task, finishedAt);
+        let continuationMessage = stopReason === 'LIMIT_REACHED'
+          ? '✅ 本轮跟进已结束 · 已达续查上限'
+          : stopReason === 'DEADLINE' ? '✅ 本轮跟进已结束 · 剩余时间不足以续查' : '✅ 本轮跟进已结束';
+        if (result.nextFollowUp && !stopReason) {
           try {
             const next = normalizeFollowUpContinuation(task, result.nextFollowUp, finishedAt);
             const activeCount = await tx.spaceFollowUp.count({ where: { spaceId: task.spaceId, status: { in: ['PENDING', 'RUNNING'] } } });
@@ -258,15 +255,11 @@ export async function runSpaceFollowUpTick({ db = prisma, now = new Date(), gene
               context: [`【上轮观察条件】\n${task.prompt}\n\n【上轮结果】\n${result.content.slice(0, 3500)}`, result.marketEvidenceContext].filter(Boolean).join('\n\n'),
             } });
             const displayTime = new Date(child.runAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-            continuationMessage = `\n\n下次${label}：${displayTime}（北京时间）。${child.reason}\n已保存第 ${child.chainDepth}/${followUpMaxChainDepth(child)} 次自动续查；该次执行后最多还可续查 ${Math.max(0, followUpMaxChainDepth(child) - child.chainDepth)} 次，仍受本轮截止时间限制。`;
+            continuationMessage = `🕐 下次跟进 ${displayTime}（北京时间） · 已安排第 ${child.chainDepth}/${followUpMaxChainDepth(child)} 次续查  \n${child.reason}`;
           } catch (error: any) {
-            continuationMessage = `\n\n本次未安排后续复查：${error.message || '安排失败'}。`;
+            continuationMessage = `⚠️ 未安排续查 · ${error.message || '保存失败'}`;
           }
         }
-        if (!result.nextFollowUp && canContinueFollowUp(task, finishedAt)) {
-          continuationMessage = '\n\n本轮跟进已结束，本次未安排后续复查。';
-        }
-        const progressMessage = `\n\n${formatFollowUpProgress(task, finishedAt)}`;
         let notificationMessage = '';
         if (result.qqNotification) {
           try {
@@ -276,7 +269,8 @@ export async function runSpaceFollowUpTick({ db = prisma, now = new Date(), gene
             notificationMessage = `\n\n${notificationLabel}未排队：${error.message || '保存失败'}。完整报告已保留在空间。`;
           }
         }
-        const content = result.content + progressMessage + continuationMessage + notificationMessage;
+        const footer = `\n\n${continuationMessage}${notificationMessage}`;
+        const content = result.content + footer;
         const summary = followUpSummary(result.content);
         await tx.spaceFollowUpReport.upsert({ where: { taskId: task.id }, update: {}, create: { taskId: task.id, content, summary, createdAt: finishedAt,
           ...(result.assessment ? { assessment: result.assessment } : {}) } });
@@ -289,7 +283,7 @@ export async function runSpaceFollowUpTick({ db = prisma, now = new Date(), gene
         }
         await tx.spaceMessage.upsert({ where: { sourceKey: `space-follow-up:${task.id}` }, update: {}, create: {
           spaceId: task.spaceId, role: 'assistant', speakerAgentId: task.agentId,
-          content: task.workId ? `【自主跟进 · ${task.title}】\n\n${summary}\n\n完整报告已保存至「${task.workTitle || '关联成果'}」的跟进记录。${progressMessage}${continuationMessage}${notificationMessage}` : content,
+          content: task.workId ? `【自主跟进 · ${task.title}】\n\n${summary}\n\n完整报告已保存至「${task.workTitle || '关联成果'}」的跟进记录。${footer}` : content,
           attachments: [{ type: 'space_follow_up', id: task.id, title: task.title, runAt: new Date(task.runAt).toISOString(), workId: task.workId }, ...(result.attachments || [])],
           sourceKey: `space-follow-up:${task.id}`,
         } });

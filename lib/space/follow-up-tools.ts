@@ -9,23 +9,24 @@ const tool = (name: string, description: string, properties: object, required: s
   function: { name, description, parameters: { type: 'object', additionalProperties: false, properties, required } },
 });
 
-export function createSpaceFollowUpTools({ userId, spaceId, agentId, sourceMessageId, history, networkAllowed, userMessage, workId }: {
+export function createSpaceFollowUpTools({ userId, spaceId, agentId, sourceMessageId, history, networkAllowed, contractMode, userMessage, workId }: {
   userId: string;
   spaceId: string;
   agentId: string;
   sourceMessageId: string;
   history: Array<{ role?: string; content?: string | null; speakerAgentId?: string | null }>;
   networkAllowed: boolean;
+  contractMode: boolean;
   userMessage?: string;
   workId?: string;
 }) {
   const maySchedule = isExplicitFollowUpRequest(userMessage ?? [...history].reverse().find(message => message.role === 'user')?.content);
   const tools = [
     tool('schedule_space_follow_up', '安排一次未来的只读复查，到时由当前成员读取最新数据、结合本次判断主动回到当前空间汇报。仅保存成功后才能承诺已安排。', {
-      title: { type: 'string', maxLength: 100, description: '如 BTC 21点收线复查' },
-      prompt: { type: 'string', maxLength: 4000, description: '完整复查目标，包含本次判断、比较基准、关键位置和需要验证的变化。只查询和汇报，不执行外部写操作。' },
+      title: { type: 'string', maxLength: 100, description: '简述跟进对象和核验事项' },
+      prompt: { type: 'string', maxLength: 4000, description: '跟进目标、本次判断、比较基准、需要验证的变化和结束条件。只查询和汇报。' },
       runAt: { type: 'string', description: '未来7天内的ISO日期时间，必须包含时区，如2026-11-14T21:00:00+08:00。' },
-      watchConditions: followUpWatchSchema,
+      ...(contractMode && networkAllowed ? { watchConditions: followUpWatchSchema } : {}),
       workId: { type: 'string', description: '可选，关联用户指定的本空间成果ID；当前已选择成果时默认关联它，不可擅自改为其他成果。' },
     }, ['title', 'prompt', 'runAt']),
     tool('list_space_follow_ups', '查看当前空间已安排、执行中及近期完成的自主跟进，包含任务ID、时间和状态。', {}),
@@ -52,7 +53,7 @@ export function createSpaceFollowUpTools({ userId, spaceId, agentId, sourceMessa
         if (name === 'list_space_follow_ups') {
           const tasks = await prisma.spaceFollowUp.findMany({
             where: { spaceId, ...(workId ? { workId } : {}) }, orderBy: { createdAt: 'desc' }, take: 20,
-            select: { id: true, title: true, agentId: true, runAt: true, status: true, error: true, chainDepth: true, maxChainDepth: true, workId: true, workTitle: true, watchConditions: true, watchTriggeredAt: true },
+            select: { id: true, title: true, agentId: true, runAt: true, status: true, error: true, chainDepth: true, maxChainDepth: true, workId: true, workTitle: true, watchConditions: contractMode, watchTriggeredAt: contractMode },
           });
           return { ok: true, tasks, maxContinuations: space.followUpMaxContinuations, schedulingAllowed: maySchedule,
             nextStep: maySchedule
@@ -106,7 +107,7 @@ export function createSpaceFollowUpTools({ userId, spaceId, agentId, sourceMessa
           } });
         });
         return { ok: true, id: task.id, title: task.title, runAt: task.runAt.toISOString(), status: task.status,
-          watchConditions: task.watchConditions,
+          ...(contractMode ? { watchConditions: task.watchConditions } : {}),
           networkAllowed: task.networkAllowed, maxChainDepth: task.maxChainDepth, chainEndsAt: task.chainEndsAt?.toISOString(),
           workId: task.workId, workTitle: task.workTitle,
           message: '已保存首次复查，到点在本空间主动汇报；自动续查额度不含首次，以 maxChainDepth 为准' };

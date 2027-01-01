@@ -10,9 +10,9 @@ const reminderDetails = { select: { status: true, qqDeliveredAt: true, qqDeliver
 const taskDetails = { id: true, agentId: true, title: true, runAt: true, status: true, error: true,
   updatedAt: true, origin: true, reason: true, chainDepth: true, maxChainDepth: true, domain: true, workId: true, workTitle: true,
   watchConditions: true, watchHealth: true, watchTriggeredAt: true, watchEvent: true, attempts: true, qqReminder: reminderDetails } as const;
-function serializeTask({ id, agentId, title, runAt, status, error, updatedAt, origin, reason, chainDepth, maxChainDepth, domain, workId, workTitle, watchConditions, watchHealth, watchTriggeredAt, watchEvent, rootPrompt, attempts, qqReminder }: any) {
+function serializeTask({ id, agentId, title, runAt, status, error, updatedAt, origin, reason, chainDepth, maxChainDepth, chainEndsAt, domain, workId, workTitle, watchConditions, watchHealth, watchTriggeredAt, watchEvent, rootPrompt, attempts, qqReminder }: any) {
   return {
-    id, agentId, title, runAt, status, error, updatedAt, origin, reason, chainDepth, maxChainDepth, domain, workId, workTitle,
+    id, agentId, title, runAt, status, error, updatedAt, origin, reason, chainDepth, maxChainDepth, chainEndsAt, domain, workId, workTitle,
     watchConditions, watchHealth, watchTriggeredAt, watchEvent, rootPrompt, attempts,
     qqNotification: qqReminder ? { status: qqReminder.qqDeliveredAt ? 'SENT' : qqReminder.status === 'FAILED' ? 'FAILED' : qqReminder.status === 'CANCELLED' ? 'CANCELLED' : qqReminder.qqDeliveryError ? 'RETRYING' : 'PENDING', error: qqReminder.qqDeliveryError } : null,
   };
@@ -39,7 +39,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ spac
     });
     const taskId = search.get('taskId');
     if (taskId) {
-      const task = await prisma.spaceFollowUp.findFirst({ where: { id: taskId, ...scope }, select: { ...taskDetails, rootPrompt: true } });
+      const task = await prisma.spaceFollowUp.findFirst({ where: { id: taskId, ...scope }, select: { ...taskDetails, rootPrompt: true, chainEndsAt: true } });
       if (!task) return NextResponse.json({ error: '复查记录不存在' }, { status: 404 });
       const report = await prisma.spaceFollowUpReport.findUnique({ where: { taskId: task.id }, select: { content: true, summary: true, createdAt: true, assessment: true } }) || await prisma.spaceMessage.findFirst({
         where: { spaceId, sourceKey: `space-follow-up:${task.id}` }, select: { content: true, createdAt: true },

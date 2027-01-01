@@ -941,6 +941,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ spa
     const connectorBroker = !useIsolatedContext ? await createScopedConnectorBroker(userId, 'space', spaceId) : null;
     const followUp = !useIsolatedContext && !isMultiReply && space.followUpEnabled
       ? createSpaceFollowUpTools({ userId, spaceId, agentId: targetAgent.id,
+          contractMode: space.templateId === 'crypto-contract-trading',
           sourceMessageId: persistedUserMessage?.id || randomUUID(), history: rawHistory, networkAllowed: allowWebSearch, userMessage: textMessage, workId: selectedWork?.id })
       : null;
     const canAskUser = Array.isArray(peerRelayTargets) && !useIsolatedContext && shouldPersistMessages;

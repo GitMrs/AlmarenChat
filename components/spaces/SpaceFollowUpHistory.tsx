@@ -17,8 +17,8 @@ const displayTime = (time: string) => new Date(time).toLocaleString('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
 });
 
-function FollowUpSettings({ spaceId, initialValue, maxAllowed, onSaved }: {
-  spaceId: string; initialValue: number; maxAllowed: number; onSaved: () => void;
+function FollowUpSettings({ spaceId, initialValue, maxAllowed, contractMode, onSaved }: {
+  spaceId: string; initialValue: number; maxAllowed: number; contractMode: boolean; onSaved: () => void;
 }) {
   const limitId = useId();
   const [limit, setLimit] = useState(initialValue);
@@ -60,14 +60,14 @@ function FollowUpSettings({ spaceId, initialValue, maxAllowed, onSaved }: {
     </div>
     <p className="mt-3 text-xs leading-6 text-slate-500">不含首次约定复查。{limit === 0 ? '设为 0 时只执行首次复查，不再自动续查。' : `首次 1 次 + 最多续查 ${limit} 次，共最多 ${limit + 1} 次；AI 可以提前结束。`}</p>
     <p className="text-xs leading-6 text-slate-500">只对本空间新一轮跟进生效；已有任务沿用创建时的上限。每轮最长 24 小时，自动续查至少间隔 15 分钟。</p>
-    <p className="text-xs leading-6 text-slate-500">合约跟进保存了明确观察条件且鹰眼开启时，可在关键位变化后提前复查；仍执行原任务，不额外增加续查次数。没有条件时按约定时间复查。</p>
+    {contractMode && <p className="text-xs leading-6 text-slate-500">合约跟进保存了明确观察条件且鹰眼开启时，可在关键位变化后提前复查；仍执行原任务，不额外增加续查次数。没有条件时按约定时间复查。</p>}
     {error && <p role="alert" className="mt-2 text-xs text-rose-600">{error}</p>}
   </div>;
 }
 
 function FollowUpReport({ spaceId, task, paused }: { spaceId: string; task: SpaceFollowUp; paused: boolean }) {
   const [report, setReport] = useState<{ content: string; createdAt: string; assessment?: { status: string; reason: string } | null } | null>(null);
-  const [originalGoal, setOriginalGoal] = useState('');
+  const [detail, setDetail] = useState<SpaceFollowUp | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
@@ -76,14 +76,19 @@ function FollowUpReport({ spaceId, task, paused }: { spaceId: string; task: Spac
     setLoading(true);
     setError('');
     spaceFollowUps.detail(spaceId, task.id, controller.signal).then(result => {
-      if (!controller.signal.aborted) { setReport(result.report); setOriginalGoal(result.task?.rootPrompt || ''); }
+      if (!controller.signal.aborted) { setReport(result.report); setDetail(result.task); }
     }).catch(error => {
       if (!controller.signal.aborted) setError(error.message || '读取汇报失败');
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [spaceId, task.id, task.updatedAt, revision]);
   return <div className="border-t border-slate-100 px-4 py-4 sm:px-5">
-    {originalGoal && <p className="mb-3 whitespace-pre-wrap text-xs leading-6 text-slate-500">原始跟进目标：{originalGoal}</p>}
+    {detail?.rootPrompt && <p className="mb-3 whitespace-pre-wrap text-xs leading-6 text-slate-500">原始跟进目标：{detail.rootPrompt}</p>}
+    <p className="mb-3 text-xs leading-6 text-slate-500">
+      {task.chainDepth ? `第 ${task.chainDepth} 次续查` : '首次跟进'}
+      {task.maxChainDepth === 0 ? ' · 不自动续查' : ` · 本轮最多续查 ${task.maxChainDepth ?? 3} 次`}
+      {task.maxChainDepth !== 0 && detail?.chainEndsAt && ` · 截止 ${displayTime(detail.chainEndsAt)}（本地时间）`}
+    </p>
     <TaskEagleMonitor task={task} detailed paused={paused} />
     {task.reason && <p className="mb-3 text-xs leading-6 text-slate-500">续查原因：{task.reason}</p>}
     {task.error && <p className="mb-3 text-xs leading-6 text-rose-600">未完成原因：{task.error}</p>}
@@ -147,7 +152,7 @@ export default function SpaceFollowUpHistory({ spaceId, agents, workId, workTitl
           <button type="button" disabled={loading} onClick={() => setRevision(value => value + 1)} className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-slate-500 hover:bg-slate-100 disabled:opacity-50"><RefreshCw size={13} className={loading ? 'animate-spin' : ''} />刷新</button>
         </div>
       </div>
-      {settingsExpanded && data && <FollowUpSettings spaceId={spaceId} initialValue={data.settings?.maxContinuations ?? 3} maxAllowed={data.settings?.maxAllowedContinuations ?? 24} onSaved={() => setRevision(value => value + 1)} />}
+      {settingsExpanded && data && <FollowUpSettings spaceId={spaceId} contractMode={data.contractMode} initialValue={data.settings?.maxContinuations ?? 3} maxAllowed={data.settings?.maxAllowedContinuations ?? 24} onSaved={() => setRevision(value => value + 1)} />}
       <nav aria-label="筛选跟进状态" className="mx-auto mt-4 flex max-w-5xl flex-wrap gap-2">
         {filters.map(([value, label]) => <button key={value} type="button" aria-pressed={status === value}
           onClick={() => { if (status === value) return; setStatus(value); setPage(1); setData(null); setExpandedId(null); }}

@@ -583,6 +583,7 @@ export interface SpaceFollowUp {
   workId?: string | null;
   workTitle?: string | null;
   chainDepth?: number;
+  chainEndsAt?: string | null;
   maxChainDepth?: number;
   id: string;
   agentId: string;
