@@ -148,7 +148,7 @@ export default function SpaceFollowUpPanel({ spaceId, showControl, refreshKey, o
           <span className="hidden text-[11px] text-slate-400 sm:inline">{!loaded ? '读取中…' : qqEnabled ? '已开启' : '已关闭'}</span>
         </div>}
         {active.length > 0 && <button type="button" onClick={() => setProgressExpanded(value => !value)} aria-expanded={progressExpanded}
-          title={awakened ? '鹰眼已提前触发，原定时间仅作记录' : nextTime ? `下次跟进 ${nextTime} · ${next.title}` : '查看复查任务'}
+          title={awakened ? '鹰眼已触发，若仍需核验将保留原定复查' : nextTime ? `下次跟进 ${nextTime} · ${next.title}` : '查看复查任务'}
           className="flex items-center gap-1.5 text-[11px] text-emerald-700 hover:text-emerald-800">
           {running && <Loader2 size={12} className="animate-spin" />}
           <span>{running ? `正在跟进 · ${active.length} 项待办` : `待跟进 ${active.length} 项`}</span>

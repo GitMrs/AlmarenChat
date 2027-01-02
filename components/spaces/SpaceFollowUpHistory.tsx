@@ -60,7 +60,7 @@ function FollowUpSettings({ spaceId, initialValue, maxAllowed, contractMode, onS
     </div>
     <p className="mt-3 text-xs leading-6 text-slate-500">不含首次约定复查。{limit === 0 ? '设为 0 时只执行首次复查，不再自动续查。' : `首次 1 次 + 最多续查 ${limit} 次，共最多 ${limit + 1} 次；AI 可以提前结束。`}</p>
     <p className="text-xs leading-6 text-slate-500">只对本空间新一轮跟进生效；已有任务沿用创建时的上限。每轮最长 24 小时，自动续查至少间隔 15 分钟。</p>
-    {contractMode && <p className="text-xs leading-6 text-slate-500">合约跟进保存了明确观察条件且鹰眼开启时，可在关键位变化后提前复查；仍执行原任务，不额外增加续查次数。没有条件时按约定时间复查。</p>}
+    {contractMode && <p className="text-xs leading-6 text-slate-500">鹰眼开启后，已设置的观察条件可触发提前核验，不占用续查次数。若仍需等待或资料不足，系统会保留原定复查。</p>}
     {error && <p role="alert" className="mt-2 text-xs text-rose-600">{error}</p>}
   </div>;
 }

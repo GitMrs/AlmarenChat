@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { followUpWatchSchema, formatFollowUpWatchEvent } from './follow-up-watch.mjs';
+import { followUpWatchSchema, formatFollowUpWatchEvent, preserveFollowUpWatchConditions } from './follow-up-watch.mjs';
 import prisma from '@/app/api/_lib/db';
 import { getSpaceForUser, resolveAgent, resolveSpaceMemberModelConfig, SPACE_COORDINATOR } from '@/app/api/_lib/spaces';
 import { createChatWebTools } from '../web/auto-web';
@@ -41,6 +41,10 @@ async function callCryptoReviewer({ task, agentId, candidate, risk, prior, conte
   return { agentName: agent.name, ...normalizeCryptoVerdict(JSON.parse(calls[0].function.arguments)) };
 }
 
+function isEarlyReview(task: any, startedAt: Date) {
+  return task.domain === 'CRYPTO' && !!task.watchEvent && startedAt < new Date(task.runAt);
+}
+
 export async function generateSpaceFollowUp(task: any) {
   const space = await getSpaceForUser(task.spaceId, task.space.userId);
   if (!supportsSpaceFollowUps(space) || !space) throw new Error('空间已不存在或不支持自主跟进');
@@ -69,7 +73,8 @@ export async function generateSpaceFollowUp(task: any) {
     cryptoContext: data => runtime.marketContext?.(data) || '',
   });
   const startedAt = task.startedAt ? new Date(task.startedAt) : new Date();
-  const mayContinue = canContinueFollowUp(task, startedAt);
+  const early = isEarlyReview(task, startedAt);
+  const mayContinue = !early && canContinueFollowUp(task, startedAt);
   const qqAvailability = space.followUpQQEnabled ? await getFollowUpQQAvailability(space.userId) : null;
   const mayNotify = space.followUpQQEnabled === true;
   let qqNotification: ReturnType<typeof normalizeFollowUpNotification> | undefined;
@@ -83,7 +88,7 @@ export async function generateSpaceFollowUp(task: any) {
         ...(domain.isCrypto && task.networkAllowed ? { watchConditions: followUpWatchSchema } : {}),
         title: { type: 'string', maxLength: 100 },
         prompt: { type: 'string', maxLength: 4000, description: '延续本次主题，包含目标、本轮证据、下一步成立的条件、结束跟进的条件、比较基准及下一次核验事项。' },
-        runAt: { type: 'string', description: '带时区的ISO日期时间，至少间隔15分钟，必须在本轮跟进的截止时间之前。' },
+        runAt: { type: 'string', description: '带时区的未来ISO日期时间，不能超过本轮截止时间。距本轮完成不足15分钟时，系统自动顺延至满15分钟。' },
         reason: { type: 'string', maxLength: 500, description: '用一句话说明为何在这个时点继续核验。' },
       } },
     },
@@ -95,8 +100,8 @@ export async function generateSpaceFollowUp(task: any) {
     RESPONSE_GROUNDING_GUIDANCE, web.guidance,
     FOLLOW_UP_REVIEW_GUIDANCE, domain.guidance,
     domain.isCrypto && task.watchEvent ? `【本轮由鹰眼提前唤醒】${formatFollowUpWatchEvent(task.watchEvent)}\n先核验原条件，不要把盘中穿越当作回踩确认；明确已满足、未满足或已失效，并说明下一步评估结果。` : '',
-    formatFollowUpProgress(task, startedAt),
-    mayContinue
+    early ? '这是提前核验。若仍在等待或资料不足，系统保留原定复查，不扣续查次数。无需另行预约，正文不预告安排。' : formatFollowUpProgress(task, startedAt),
+    early ? '' : mayContinue
       ? `需要续查时调用 schedule_next_space_follow_up，保留本轮证据和结束条件。至少间隔15分钟，截止 ${followUpChainEndsAt(task).toISOString()}。`
       : '本轮无法继续，汇报结果后结束。',
     mayNotify && domain.isCrypto && qqAvailability?.channel !== 'PLATFORM_QQ'
@@ -135,6 +140,7 @@ export async function generateSpaceFollowUp(task: any) {
       }
       if (name === 'schedule_next_space_follow_up') {
         if (assessment && assessment.status !== 'WAITING') return { ok: false, error: '本轮已进入候选或结束状态，不能继续安排相同等待' };
+        if (early) return { ok: false, error: '提前核验无需重新安排原定复查' };
         if (!mayContinue) return { ok: false, error: '已达到自动续查上限' };
         if (nextFollowUp) return { ok: false, error: '本轮已提出一个后续复查' };
         try {
@@ -153,7 +159,8 @@ export async function generateSpaceFollowUp(task: any) {
   const attachments: any[] = web.attachments();
   if (domain.isCrypto) {
     assessment ||= { status: 'INSUFFICIENT_DATA', reason: '本轮未提交结构化条件核验，不能把正文中的候选描述认定为已确认，也不自动抬高门槛续查。' };
-    assessment = await reviewCryptoCandidate({ assessment, snapshot: domain.snapshot, analystId: task.agentId, referenceConditions: task.watchConditions || [],
+    assessment = await reviewCryptoCandidate({ assessment, snapshot: domain.snapshot, analystId: task.agentId,
+      referenceConditions: [...(task.watchConditions || []), ...(task.watchState?.triggeredConditions || [])],
       review: (agentId, candidate, risk, prior) => callCryptoReviewer({ task, agentId, candidate, risk, prior, signal,
         context: `【固定原目标】${task.rootPrompt || task.prompt}\n【本轮证据】${domain.context}\n【原条件与分析】${task.prompt}\n${result.content}` }),
     });
@@ -211,6 +218,7 @@ export async function runSpaceFollowUpTick({ db = prisma, now = new Date(), gene
     } });
     if (!claimed.count) return 'SKIPPED';
     const ownsClaim = { id: task.id, status: 'RUNNING', claimToken };
+    const early = isEarlyReview(task, now);
     try {
       if (task.agentId !== SPACE_COORDINATOR.id && !task.space.members.some((member: any) => member.agentId === task.agentId)) {
         await db.spaceFollowUp.updateMany({ where: ownsClaim, data: { status: 'CANCELLED', error: '负责跟进的成员已不在空间中', claimToken: null, leaseUntil: null } });
@@ -242,9 +250,15 @@ export async function runSpaceFollowUpTick({ db = prisma, now = new Date(), gene
         let continuationMessage = stopReason === 'LIMIT_REACHED'
           ? '✅ 本轮跟进已结束 · 已达续查上限'
           : stopReason === 'DEADLINE' ? '✅ 本轮跟进已结束 · 剩余时间不足以续查' : '✅ 本轮跟进已结束';
-        if (result.nextFollowUp && !stopReason) {
+        // 原定复查与提前报告各自留档。两者共用同一次额度，在同一事务中交接。
+        const keepScheduled = early && (!result.assessment || ['WAITING', 'INSUFFICIENT_DATA'].includes(result.assessment.status));
+        if (keepScheduled || (result.nextFollowUp && !stopReason)) {
           try {
-            const next = normalizeFollowUpContinuation(task, result.nextFollowUp, finishedAt);
+            const next = keepScheduled ? {
+              title: task.title, prompt: task.prompt, runAt: task.runAt, reason: task.reason, origin: task.origin,
+              parentId: task.id, chainDepth: task.chainDepth, maxChainDepth: task.maxChainDepth, chainEndsAt: task.chainEndsAt,
+              ...preserveFollowUpWatchConditions(task, undefined),
+            } : normalizeFollowUpContinuation(task, result.nextFollowUp, finishedAt);
             const activeCount = await tx.spaceFollowUp.count({ where: { spaceId: task.spaceId, status: { in: ['PENDING', 'RUNNING'] } } });
             if (activeCount >= FOLLOW_UP_ACTIVE_LIMIT) throw new Error('当前空间待办已满，未继续安排');
             const child = await tx.spaceFollowUp.upsert({ where: { parentId: task.id }, update: {}, create: {
@@ -254,9 +268,12 @@ export async function runSpaceFollowUpTick({ db = prisma, now = new Date(), gene
               sourceKey: `space-follow-up-next:${task.id}`, nextAttemptAt: next.runAt,
               context: [`【上轮观察条件】\n${task.prompt}\n\n【上轮结果】\n${result.content.slice(0, 3500)}`, result.marketEvidenceContext].filter(Boolean).join('\n\n'),
             } });
-            const displayTime = new Date(child.runAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-            continuationMessage = `🕐 下次跟进 ${displayTime}（北京时间） · 已安排第 ${child.chainDepth}/${followUpMaxChainDepth(child)} 次续查  \n${child.reason}`;
+            const displayTime = new Date(child.runAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: keepScheduled ? undefined : '2-digit', hour12: false });
+            continuationMessage = keepScheduled
+              ? `🕐 保留原定复查 ${displayTime}（北京时间） · 本次提前核验不占续查次数`
+              : `🕐 下次跟进 ${displayTime}（北京时间） · 已安排第 ${child.chainDepth}/${followUpMaxChainDepth(child)} 次续查  \n${child.reason}`;
           } catch (error: any) {
+            if (keepScheduled) throw error;
             continuationMessage = `⚠️ 未安排续查 · ${error.message || '保存失败'}`;
           }
         }
@@ -292,19 +309,22 @@ export async function runSpaceFollowUpTick({ db = prisma, now = new Date(), gene
       });
     } catch (error: any) {
       const exhausted = task.attempts + 1 >= FOLLOW_UP_MAX_ATTEMPTS;
+      const retryAt = new Date(Math.max(Date.now(), now.getTime()) + 60_000 * (task.attempts + 1));
+      const deferToSchedule = early && (exhausted || retryAt >= task.runAt);
       await db.$transaction(async (tx: any) => {
         const failed = await tx.spaceFollowUp.updateMany({ where: ownsClaim, data: {
-          status: exhausted ? 'FAILED' : 'PENDING', error: String(error?.message || '复查失败').slice(0, 500),
-          claimToken: null, leaseUntil: null, nextAttemptAt: new Date(Math.max(Date.now(), now.getTime()) + 60_000 * (task.attempts + 1)),
+          status: exhausted && !deferToSchedule ? 'FAILED' : 'PENDING', error: String(error?.message || '复查失败').slice(0, 500),
+          claimToken: null, leaseUntil: null, nextAttemptAt: deferToSchedule ? task.runAt : retryAt,
+          ...(deferToSchedule ? { attempts: 0 } : {}),
         } });
-        if (!failed.count || !exhausted) return;
+        if (!failed.count || !exhausted || deferToSchedule) return;
         await tx.spaceMessage.upsert({ where: { sourceKey: `space-follow-up:${task.id}` }, update: {}, create: {
           spaceId: task.spaceId, role: 'assistant', speakerAgentId: task.agentId,
           content: `【${task.domain === 'GENERAL' ? '自主跟进' : '自主复查'} · ${task.title}】本次跟进重试后仍未完成，未取得可靠结果。你可以查看跟进状态或重新安排。`,
           sourceKey: `space-follow-up:${task.id}`,
         } });
       });
-      return exhausted ? 'FAILED' : 'RETRY';
+      return exhausted && !deferToSchedule ? 'FAILED' : 'RETRY';
     }
   }));
 }
